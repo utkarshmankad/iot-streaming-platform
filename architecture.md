@@ -2,7 +2,7 @@
 
 **Version 0.9 · Specification v0.10**
 
-The laptop Docker Compose deployment is the development, CI and soak baseline. The local two-host design below is for a physical ARM64 gateway. It runs six types of simulated sensors across at least two tenants, supports sampling controls from the browser, and is designed to ingest about 1 GB of unique telemetry bodies per active day during a local soak capped at 72 elapsed hours. Requirements and acceptance thresholds are defined in [specs.md](specs.md).
+The platform runs on a Mac in Docker Compose. The default deployment provides six simulated sensor types, two demo tenants, and a dashboard for trends and sampling control. The optional private-link profile models the field and cloud sides on the same Mac. The production design places the gateway and broker on an ARM64 field device with additional storage. The planned laptop soak targets about 1 GB of unique telemetry payloads per active day, with a 72-hour elapsed cap. [Requirements](specs.md) · [Delivery status](plan.md) · [Code map](docs/code-map.md)
 
 ## 1. Deployment and service boundaries
 
@@ -140,6 +140,20 @@ Use QoS 1 for telemetry, application receipts, commands and command ACKs. Use Qo
 
 PostgreSQL is authoritative for tenant membership, provisioning and sensor metadata. Use UUIDs for identifiers, UTC timestamps for audit fields and explicit lifecycle states `active`, `disabled` and `retired`. A disabled registry identity cannot authenticate. An operator pause changes sampling state separately.
 
+The relationship diagram shows the registry ownership chain and the three core telemetry relations. The schema table below and the [Flyway migrations](backend/src/main/resources/db/migration/) define the keys, grants and constraints.
+
+```mermaid
+erDiagram
+  TENANT ||--o{ GATEWAY : owns
+  GATEWAY ||--o{ DEVICE : serves
+  DEVICE ||--o{ SENSOR : contains
+  SENSOR_TYPE ||--o{ SENSOR : classifies
+  SENSOR_TYPE ||--o{ SCHEMA_VERSION : defines
+  SENSOR ||--o{ EVENT_RECEIPT : identifies
+  EVENT_RECEIPT ||--o| READING : authorizes
+  SENSOR ||--o{ SENSOR_15M : aggregates_into
+```
+
 | Table | Primary key | Required columns and constraints |
 |---|---|---|
 | `tenants` | `tenant_id` | Unique slug, display name, lifecycle state, created timestamp |
@@ -185,6 +199,36 @@ The operator submits an authenticated, CSRF-protected enable or pause request. I
 The simulator emits a heartbeat every five seconds, including while paused. The gateway validates it against the verified registry and forwards the newest observations in memory. It sends these independently of the durable telemetry queue so delayed samples cannot refresh connectivity. The backend scopes each observation to the authenticated gateway’s tenant and current assignments. It advances liveness only on a newer source timestamp, clips slightly future-dated observations to the receive time, and drops observations already 15 seconds old. Confirmed sampling state advances through the authenticated command acknowledgment path. The simulator can resend a persisted acknowledgment on reconnect.
 
 The dashboard distinguishes requested state, last confirmed state and connectivity. An enabled stream with heartbeats and no new readings for ten seconds shows stale. Three missed five-second heartbeats show offline. Sample freshness uses event time so replay cannot make old readings appear live. The dashboard refreshes the visible registry every five seconds and polls a pending command every second. The registry includes the latest command outcome after reload. A temporary submission failure can be retried with the original idempotency key. Use an explicit restore generation when reconciling command versions after point-in-time recovery so restored state cannot replay stale instructions.
+
+```mermaid
+sequenceDiagram
+  participant UI as React dashboard
+  participant API as Java backend
+  participant Edge as Java gateway
+  participant Sim as Simulator
+  UI->>API: Submit Pause with an idempotency key
+  API->>API: Persist Pending and allocate command version
+  API-->>UI: Return command ID
+  Edge->>API: Poll pending commands
+  alt Control held for restore
+    API-->>Edge: Return 503 until reconciliation is verified
+  else Command is eligible
+    API-->>Edge: Return unexpired command
+    Edge->>Sim: Publish command through Mosquitto
+    Sim->>Sim: Persist applied version and sampling state
+    Sim-->>Edge: Send MQTT acknowledgment
+    Edge->>API: Forward acknowledgment
+    alt Command is still pending
+      API->>API: Record terminal outcome and confirmed state
+    else Valid acknowledgment for an expired command
+      API->>API: Audit valid late acknowledgment and preserve Expired
+    end
+  end
+  UI->>API: Read command status
+  API-->>UI: Return outcome and confirmed sampling state
+```
+
+An expired or older command cannot change the simulator's stored sampling state. During restore, the reconciled version floor protects the cloud's confirmed state from older acknowledgments. [Control contract](contracts/proto/control.proto) · [Surviving-field recovery](docs/private-link.md#reconcile-the-surviving-field-simulator)
 
 ## 6. API specifications
 
@@ -414,3 +458,4 @@ Record changes to design decisions, interfaces or operational behavior here in t
 | FU-09 simulator SQLite diagnostics | This revision | Retained the primary outbox transaction error and logged cleanup codes separately. Added isolated simulator disk recovery checks for queued identities and generation checkpoints. (ING-02, OPS-04, AC-11) |
 | Field/cloud private link and simulated recovery · 2026-11-28 | This revision | Replaced the dedicated two-host LAN exercise with a field/cloud simulation using a mutually authenticated TLS link, a mounted storage stand-in and a surviving simulator for control recovery. (REQ-05–06, FU-03–04) |
 | FU-04 surviving field simulation | This revision | Added held cloud recovery from a verified physical PostgreSQL backup, live device state reconciliation, and coverage for stale commands and late acknowledgments over the private link. (OPS-06, CTL-01–02) |
+| Project documentation | This revision | Updated the deployment overview and added diagrams for registry relationships and command acknowledgment, expiry and restore hold. Linked the implemented paths to their source and runbooks. |

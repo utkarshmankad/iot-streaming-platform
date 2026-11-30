@@ -10,7 +10,16 @@ curl --fail http://127.0.0.1:8080/healthz
 
 Open the dashboard at `http://127.0.0.1:8080`. Change the published loopback port with `IOT_HTTP_PORT` when needed. The first build downloads pinned images and dependencies. The stack includes separate backend, gateway, simulator and frontend images, plus TimescaleDB, Mosquitto, Prometheus, Alertmanager and the durable alarm receiver.
 
+| Mode | Purpose | Default ports and local credentials |
+|---|---|---|
+| `local` | Standard demo and local deployment | Dashboard `8080`, `.env.stack` |
+| `test` and `pilot` | Disposable validation and fault fixtures | Dashboard `18080`, `.env.test`. Both use Compose project `iot-platform-ci`. |
+| `private-link` | Simulated field, WAN and cloud boundaries | Dashboard `18085`, `.env.private-link`. See the [private-link runbook](private-link.md). |
+| Development dependencies | Run Java or Vite on the host | TimescaleDB `15432`, MQTT `11883`, `.env`. See [local development](local-development.md). |
+
 The three Java images share a Docker build stage. It downloads and verifies the pinned Gradle distribution before copying application source. Builds on the same Docker builder reuse that layer when Java source changes. All three images reuse the shared compilation while build inputs match. A new builder or a change to the wrapper inputs or base image can require a fresh download. The stack script builds one service at a time when using the classic Docker builder so the next service can reuse the shared layers. If you invoke Compose directly with the classic builder, use `docker compose --parallel 1 build` with the same environment and profile options. [Docker build caching](https://docs.docker.com/build/cache/optimize/)
+
+## Registry provisioning
 
 The stack script writes generated database, broker, gateway and demo operator credentials to an ignored, owner-only `.env.stack`. It adds missing registry credentials to existing files without replacing their database or broker probe passwords. Keep this file with the local deployment data volume because PostgreSQL reads the initialization password on first startup.
 
@@ -35,6 +44,15 @@ The simulator publishes binary telemetry and heartbeats to the private broker. I
 
 Platform operators with local Docker access can inspect the operations plane while the app or TimescaleDB is unavailable. Prometheus, Alertmanager and the receiver have private service addresses. The dashboard is published on loopback.
 
+```mermaid
+flowchart LR
+  Signals["Service and platform metrics"] -->|"Scrape"| P["Prometheus rules"]
+  P -->|"Firing and resolved"| A["Alertmanager"]
+  A -->|"Authenticated webhook"| R["Alarm receiver"]
+  R --> L[("SQLite alarm history")]
+  S["Service stdout and stderr"] --> D["Docker Compose logs"]
+```
+
 ```sh
 python3 scripts/observe.py local rules
 python3 scripts/observe.py local alerts
@@ -57,6 +75,8 @@ Prometheus keeps 30 days of metrics subject to the 8 GB size cap. Set `IOT_STACK
 | Delivery, sensors or ingest | Check MQTT and backend connectivity. Watch the oldest event and per-tenant queue budget during replay. Reconcile any producer drops before closing the incident. |
 | Database, trends or controls | Check TimescaleDB, aggregate refresh and the command relay. Verify successful commits and new samples after recovery. |
 | Storage or backup | Check Docker and host free space. Reconnect the independent backup target and verify checksums and the last verified backup time. |
+
+If one enabled stream becomes stale while its heartbeats still arrive, start with that stream’s sampling and MQTT path. If several streams at one site stop updating and the gateway’s queue grows, check the gateway-to-backend link, then watch queue age and committed counts during replay. [Failure modes](../architecture.md#failure-modes-by-pipeline-stage)
 
 A backup job can publish its most recent verified UTC epoch with `python3 scripts/observe.py local backup-status --verified-epoch <epoch>`. Use `--checksum-failed` to report a failed verification while preserving the last verified timestamp. The [local recovery runbook](recovery.md) covers daily backup automation, WAL archival and isolated recovery.
 

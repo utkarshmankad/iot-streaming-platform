@@ -10,7 +10,7 @@ git pull --ff-only
 git switch -c docs/m0.1-example
 ```
 
-Install Temurin 25, Node 24.22.2, npm 11.19.1, OpenSSL, and Docker with Compose. Use the checked-in Gradle Wrapper and dependency locks. Run the commands from the repository root.
+Install Temurin 25, Node 24.22.2, npm 11.19.1, OpenSSL, and Docker with Compose. Use the checked-in Gradle Wrapper and dependency locks. Run the commands from the repository root. For an end-to-end demo with generated credentials and a provisioned registry, follow the [Docker quickstart](../README.md#quickstart). For a change to one subsystem, start with the [code map](code-map.md).
 
 ## Build and verify
 
@@ -24,7 +24,7 @@ npm --prefix frontend run typecheck
 ./gradlew integrationTest
 ```
 
-The Java build writes executable Spring Boot JARs under each module’s `build/libs/`. The frontend build writes to `frontend/dist/`. The unit test task will run JUnit tests as modules gain behavior. The integration suite currently starts the backend Spring context. Run `./gradlew spotlessApply` to apply Java formatting.
+The Java build writes executable Spring Boot JARs under each module’s `build/libs/`. The frontend build writes to `frontend/dist/`. JUnit covers the Java modules and Vitest covers the frontend. The integration suite uses Docker for the MQTT and TimescaleDB fixtures, and checks persistence, tenancy, replay and browser APIs. Run `./gradlew spotlessApply` to apply Java formatting.
 
 ## Run the development dependencies
 
@@ -37,7 +37,7 @@ docker compose -f compose.dev.yaml ps
 
 The script generates fresh local database and MQTT passwords in an ignored, owner-only `.env`. It preserves an existing file. `.env.example` lists the supported variables with empty credential placeholders. Keep existing credentials for the lifetime of the development database volume because PostgreSQL uses the password on first initialization.
 
-The standalone development Compose project exposes TimescaleDB on `127.0.0.1:15432` (database and user `iot_dev`) and Mosquitto on `127.0.0.1:11883` (user `iot_dev`). Override the loopback ports in `.env` if they are already in use. The development broker requires its generated password. The [local deployment stack](local-deployment.md) uses separate credentials and volumes. The ingestion milestone adds per-device topic permissions.
+The standalone development Compose project exposes TimescaleDB on `127.0.0.1:15432` (database and user `iot_dev`) and Mosquitto on `127.0.0.1:11883` (user `iot_dev`). Override the loopback ports in `.env` if they are already in use. The development broker requires its generated password. The [local deployment stack](local-deployment.md) uses separate credentials and volumes. The [full Docker stack](local-deployment.md#registry-provisioning) provisions the per-device MQTT topic permissions and simulator assignments.
 
 ## Hot reload and debug
 
@@ -55,7 +55,7 @@ SPRING_CONFIG_ADDITIONAL_LOCATION="file:$PWD/config/" \
 ./gradlew :backend:bootRun --debug-jvm
 ```
 
-The `dev` profile enables application debug logging. Use `:gateway:bootRun` or `:simulator:bootRun` to debug the other entry points one at a time. After the debugger resumes the service, the scaffold serves HTTP on loopback port 8081. Stop the process before starting another service on that port.
+The `dev` profile enables application debug logging. Use `:gateway:bootRun` or `:simulator:bootRun` to debug the other entry points one at a time. After the debugger resumes the service, its development profile listens on loopback port 8081. Use the Compose stack to exercise a provisioned registry and live data. Stop the process before starting another service on that port.
 
 ## Stop or reset the development stack
 

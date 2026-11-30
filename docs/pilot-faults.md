@@ -1,5 +1,7 @@
 # Pilot fault drills
 
+For the short fault checks used by CI, see the [test and evidence guide](ci.md). For the encrypted field/cloud simulation and a cloud-only restore with a surviving device, use the [private-link runbook](private-link.md).
+
 Run FT-01G through FT-01J against a fresh synthetic Compose project on the laptop. Use the pilot profile to get two tenants, 11 one-hertz streams per sensor type and tenant by default, and a durable simulator identity journal. It uses the same service images, rule thresholds and network paths as the local stack. Allow disk space for the journal and reconciliation exports in addition to the OPS-04 queue budget. Keep pilot data and evidence outside Git.
 
 ## Start and record a case

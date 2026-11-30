@@ -44,7 +44,7 @@ python3 scripts/recovery.py local measure-rpo drill-1 \
   --incident-at 2026-11-20T16:05:00Z
 ```
 
-Report the database RPO from the last replayed transaction and report queue RPO separately from each captured snapshot time. Report time until the recovered dashboard was queryable and time until backlog IDs were confirmed separately. Use real incident timestamps for pilot evidence. Independently captured database and queue states can expose gaps. Current tooling restores the simulated laptop stack. Reconnecting a surviving physical site needs its own device-version reconciliation and rollout.
+Report the database RPO from the last replayed transaction and report queue RPO separately from each captured snapshot time. Report time until the recovered dashboard was queryable and time until backlog IDs were confirmed separately. Use real incident timestamps for pilot evidence. Independently captured database and queue states can expose gaps. The [private-link recovery runbook](private-link.md#reconcile-the-surviving-field-simulator) covers the separate case where the simulated field keeps running. Physical site rollout requires field verification with its own device state and storage.
 
 ## Cleanup and troubleshooting
 

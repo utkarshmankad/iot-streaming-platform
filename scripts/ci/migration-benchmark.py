@@ -178,6 +178,13 @@ def measure_pair(folder, changed):
             REPORT.with_name(f"migration-benchmark-{changed}.log").write_text(
                 compose("logs", "--no-color", "--tail", "65", "gateway", "backend", check=False).stdout)
             compose("down", "--volumes")
+        storage = state / "storage"
+        if (storage / "registry").is_dir():
+            # The gateway's registry directory is private to container UID 10001.
+            run("docker", "run", "--rm", "--pull", "never", "--network", "none", "--user", "10001:10001",
+                "--mount", f"type=bind,source={storage},target=/benchmark-spool",
+                "--entrypoint", "/bin/sh", "iot-platform-rust-gateway:dev",
+                "-ec", "rm -rf -- /benchmark-spool/registry")
         del link["COMPOSE"][base_flags:]
 
 

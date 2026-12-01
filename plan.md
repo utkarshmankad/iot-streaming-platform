@@ -73,7 +73,7 @@ Build and test M5.1–M5.4 on `work/rust-migration` while the Java soak and M4.4
 ### M5.2 · Replace the cloud backend
 
 - [x] **M5.2.1.** Port registry provisioning, gateway authentication, telemetry ingestion, and heartbeats. Preserve schema validation, idempotency, and per-tenant authorization.
-- [ ] **M5.2.2.** Port dashboard sessions, trends, sensor controls, and command expiry. Preserve the existing TimescaleDB schema and migration history.
+- [x] **M5.2.2.** Port dashboard sessions, trends, sensor controls, and command expiry. Preserve the existing TimescaleDB schema and migration history.
 - [ ] **M5.2.3.** Verify the Java gateway and React dashboard against the Rust backend, including alerts and restore behavior.
 
 ### M5.3 · Replace the ARM64 gateway
@@ -192,3 +192,4 @@ Record changes to milestone sequence, tasks or exit gates here in the same pull 
 | M5.1.2 Rust Protobuf contracts · 2026-12-01 | [PR #87](https://github.com/utkarshmankad/iot-streaming-platform/pull/87) | Generated shared Rust wire types and verified explicit zero readings and pause commands. The browser OpenAPI contract remains shared. [Required CI](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46598323108). |
 | M5.1 Rust scaffolds and Java fixtures · 2026-12-01 | [PR #88](https://github.com/utkarshmankad/iot-streaming-platform/pull/88) | Verified native AMD64 and ARM64 Rust builds, readiness and image scans. Captured Java behavior and populated TimescaleDB and SQLite fixtures for both tenants. [Required CI and fixture evidence](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46601261622). (M5.1.1, M5.1.3) |
 | M5.2.1 Rust registry and ingestion · 2026-12-01 | [PR #91](https://github.com/utkarshmankad/iot-streaming-platform/pull/91) | Verified identical registry bytes and projections, tenant-scoped heartbeats, schema validation and replay across Java and Rust using the existing receipt ledger. [Required CI and parity evidence](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46610147504). |
+| M5.2.2 Rust browser and controls · 2026-12-01 | [PR #92](https://github.com/utkarshmankad/iot-streaming-platform/pull/92) | Verified sessions, four trend resolutions, shared command state and expiry, restore hold, and live pause and resume through the Java gateway and React dashboard on the original database schema. [Required CI and parity evidence](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46648644109). |

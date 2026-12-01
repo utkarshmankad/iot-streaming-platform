@@ -482,8 +482,8 @@ jobs:
         run: bash scripts/ci/rust-registry.sh
       - name: Restore the verified Java fixture with the Rust backend
         run: bash scripts/ci/recovery.sh --verify-rust
-      - name: Verify Rust gateway controls and private-link outage replay
-        run: python3 scripts/ci/private-link.py --rust-gateway
+      - name: Verify Rust controls, outage replay, and spool handoffs
+        run: python3 scripts/ci/private-link.py --rust-gateway --spool-handoff
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rust-registry-parity

@@ -439,6 +439,29 @@ jobs:
         run: docker compose -f compose.rust.yaml up --no-build --pull never --wait --wait-timeout 45
       - name: Scan the Rust images
         run: bash scripts/ci/scan-images.sh iot-platform-rust-backend:dev iot-platform-rust-gateway:dev
+      - name: Verify the ARM64 private-link gateway layout
+        if: matrix.runner == 'ubuntu-24.04-arm'
+        run: |
+          docker build -f frontend/Dockerfile -t iot-platform-frontend:rust-layout .
+          docker pull eclipse-mosquitto:2.0.22
+          IOT_LAYOUT_PROXY_IMAGE=iot-platform-frontend:rust-layout bash scripts/ci/rust-gateway-layout.sh
+      - name: Export the verified ARM64 gateway image
+        if: matrix.runner == 'ubuntu-24.04-arm'
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          image="iot-platform-rust-gateway:${PR_HEAD:-$GITHUB_SHA}"
+          docker tag iot-platform-rust-gateway:dev "$image"
+          docker save --output build/ci/rust-gateway-arm64.tar "$image"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.runner == 'ubuntu-24.04-arm'
+        with:
+          name: rust-gateway-arm64-layout
+          path: |
+            build/ci/rust-gateway-arm64.tar
+            build/ci/rust-gateway-layout.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Tear down the isolated stack
         if: always()
         run: docker compose -f compose.rust.yaml down

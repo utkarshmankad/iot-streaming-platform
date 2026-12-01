@@ -67,7 +67,7 @@ Build and test M5.1–M5.4 on `work/rust-migration` while the Java soak and M4.4
 ### M5.1 · Scaffold Rust and establish compatibility
 
 - [ ] **M5.1.1.** Set up the Cargo workspace, Rust Docker build targets, isolated Compose project, and Rust checks in the existing CI gate.
-- [ ] **M5.1.2.** Generate Rust types from the existing Protobuf contracts and reuse the browser OpenAPI contract.
+- [x] **M5.1.2.** Generate Rust types from the existing Protobuf contracts and reuse the browser OpenAPI contract.
 - [ ] **M5.1.3.** Capture Java behavior and prepare populated TimescaleDB and SQLite fixtures for migration and rollback tests.
 
 ### M5.2 · Replace the cloud backend
@@ -189,3 +189,4 @@ Record changes to milestone sequence, tasks or exit gates here in the same pull 
 | FU-03 private-link simulation | [PR #76](https://github.com/utkarshmankad/iot-streaming-platform/pull/76) | Verified native ARM64 Docker, mutually authenticated TLS, route allowlisting and mount preflight. Recreated the gateway during a simulated WAN cut and confirmed replay of 48 sampled durable identities across both tenants. (FU-03) |
 | FU-04 surviving field recovery | [PR #78](https://github.com/utkarshmankad/iot-streaming-platform/pull/78) | Restored a verified cloud database backup while the simulated field stayed running. Confirmed the surviving pause at version 2, a held recovery floor of 3, and a fresh enable at version 4. A stale command had no effect and a delayed acknowledgment left the old command Expired. (FU-04) |
 | M5 Rust migration · 2026-12-01 | This revision | Approved parallel development of the Rust cloud backend and ARM64 gateway on an integration branch during M4.3 and M4.4. Release validation and local cutover follow the completed Java baseline. (M5.1–M5.5) |
+| M5.1.2 Rust Protobuf contracts · 2026-12-01 | [PR #87](https://github.com/utkarshmankad/iot-streaming-platform/pull/87) | Generated shared Rust wire types and verified explicit zero readings and pause commands. The browser OpenAPI contract remains shared. [Required CI](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46598323108). |

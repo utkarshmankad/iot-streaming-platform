@@ -16,16 +16,14 @@ A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 SENSOR = "00000000-0000-4000-8000-000000000001"
 SECOND_SENSOR = "00000000-0000-4000-8000-000000000002"
-ENV = dict(line.split("=", 1) for line in Path(".env.test").read_text().splitlines() if "=" in line)
-
-
 def check(code, wanted):
     assert code == wanted, (code, wanted)
 
 
 class Browser:
-    def __init__(self, port):
+    def __init__(self, port, credentials=".env.test"):
         self.port = port
+        self.env = dict(line.split("=", 1) for line in Path(credentials).read_text().splitlines() if "=" in line)
         self.url = f"http://127.0.0.1:{port}/api/v1"
         self.cookies = CookieJar()
         self.opener = build_opener(HTTPCookieProcessor(self.cookies))
@@ -57,7 +55,8 @@ class Browser:
         before = self.refresh()
         secure_cookie(before)
         result = self.call("/session", "POST", {
-            "username": f"operator-{operator}", "password": ENV[f"IOT_STACK_OPERATOR_{operator.upper()}_PASSWORD"],
+            "username": f"operator-{operator}",
+            "password": self.env[f"IOT_STACK_OPERATOR_{operator.upper()}_PASSWORD"],
         })
         check(result[0], 200)
         no_store(result[1])
@@ -283,17 +282,17 @@ def hold(port):
     check(viewer.call(query)[0], 200)
 
 
-def live(port):
+def live(port, credentials=".env.test", project="iot-platform-ci"):
     with urlopen(f"http://127.0.0.1:{port}/", timeout=10) as dashboard:
         assert b"<title>Environmental IoT</title>" in dashboard.read()
-    browser = Browser(port)
+    browser = Browser(port, credentials)
     browser.log_in()
     check(browser.call("/sensors")[0], 200)
     started = int(datetime.now(timezone.utc).timestamp() * 1000)
     deadline = time.monotonic() + 35
     while time.monotonic() < deadline:
         tenants = subprocess.check_output([
-            "docker", "compose", "--env-file", ".env.test", "-p", "iot-platform-ci",
+            "docker", "compose", "--env-file", credentials, "-p", project,
             "--profile", "test", "exec", "-T", "timescaledb", "psql", "-XqAt",
             "-U", "iot", "-d", "iot", "-v", "ON_ERROR_STOP=1", "-c",
             "SELECT count(DISTINCT tenant_id) FROM telemetry.readings "

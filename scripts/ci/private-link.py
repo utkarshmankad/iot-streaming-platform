@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the isolated field/cloud profile using the normal stack images."""
 
+import argparse
 import json
 import os
 import re
@@ -17,6 +18,7 @@ STORAGE = STATE / "storage"
 MARKER = STORAGE / ".iot-edge-storage"
 REPORT = ROOT / "build/ci/private-link.json"
 LOG = REPORT.with_suffix(".log")
+RUST_GATEWAY = False
 COMPOSE = [
     "docker", "compose", "--env-file", ".env.private-link", "-p", PROJECT, "--profile", "test",
     "-f", "compose.yaml", "-f", "compose.private-link.yaml",
@@ -94,6 +96,15 @@ def verify():
     require(not STATE.exists(), "Private-link drill needs an unused fixture storage directory")
     try:
         run("./scripts/stack.sh", "private-link", "up-built", capture=False)
+        if RUST_GATEWAY:
+            run("docker", "build", "--target", "rust-gateway", "-t",
+                "iot-platform-rust-gateway:dev", ".", capture=False)
+            COMPOSE.extend(("-f", "compose.rust-gateway.yaml"))
+            compose("up", "-d", "--no-deps", "--no-build", "--pull", "never",
+                    "--force-recreate", "--wait", "--wait-timeout", "45", "gateway")
+            dashboard_port = int(compose("port", "frontend", "8080").stdout.strip().rsplit(":", 1)[1])
+            browser_live = run_path(str(ROOT / "scripts/ci/rust-browser.py"))["live"]
+            browser_live(dashboard_port, ".env.private-link", PROJECT)
         config = json.loads(compose("config", "--format", "json").stdout)["services"]
         require(set(config["gateway"]["networks"]) == {"sensors", "edge-api"},
                 "Gateway can bypass the field proxy")
@@ -164,6 +175,8 @@ def verify():
             "cloud_route_allowlist_verified": True, "storage_preflight_verified": True,
             "gateway_recreated_during_wan_outage": True, "replayed_identities": len(saved),
             "tenants": len(TENANTS),
+            "gateway": "rust" if RUST_GATEWAY else "java",
+            "live_controls_tested": RUST_GATEWAY,
         }, indent=2) + "\n")
         print(REPORT)
     finally:
@@ -174,4 +187,11 @@ def verify():
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rust-gateway", action="store_true")
+    RUST_GATEWAY = parser.parse_args().rust_gateway
+    if RUST_GATEWAY:
+        ENV.update(IOT_RUST_GATEWAY_PLATFORM="linux/amd64", IOT_RUST_GATEWAY_TAG="dev")
+        REPORT = ROOT / "build/ci/rust-gateway-private-link.json"
+        LOG = REPORT.with_suffix(".log")
     verify()

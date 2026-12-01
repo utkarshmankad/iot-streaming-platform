@@ -482,6 +482,8 @@ jobs:
         run: bash scripts/ci/rust-registry.sh
       - name: Restore the verified Java fixture with the Rust backend
         run: bash scripts/ci/recovery.sh --verify-rust
+      - name: Verify Rust gateway controls and private-link outage replay
+        run: python3 scripts/ci/private-link.py --rust-gateway
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rust-registry-parity
@@ -492,6 +494,7 @@ jobs:
             build/ci/rust-browser-live.json
             build/ci/rust-alarms.ndjson
             build/ci/rust-recovery.json
+            build/ci/rust-gateway-private-link.json
           retention-days: 14
 
   ci-gate:

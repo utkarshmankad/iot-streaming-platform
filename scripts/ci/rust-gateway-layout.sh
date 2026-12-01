@@ -33,7 +33,8 @@ trap cleanup EXIT
 bash scripts/private-link-init.sh "$IOT_PRIVATE_LINK_STATE" "$IOT_EDGE_STORAGE"
 printf 'IOT_STACK_DB_PASSWORD=%s\nIOT_STACK_MQTT_HEALTH_PASSWORD=%s\n' \
   "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" > "$fixture/stack.env"
-printf 'user scaffold_health\ntopic read iot/scaffold/health\n' > "$fixture/registry.acl"
+mkdir -m 755 "$fixture/registry"
+printf 'user scaffold_health\ntopic read iot/scaffold/health\n' > "$fixture/registry/registry.acl"
 cat > "$fixture/cloud-fixture.conf" <<'NGINX'
 server {
     listen 8080;
@@ -42,7 +43,7 @@ server {
     }
 }
 NGINX
-chmod 644 "$fixture/registry.acl" "$fixture/cloud-fixture.conf"
+chmod 644 "$fixture/registry/registry.acl" "$fixture/cloud-fixture.conf"
 export IOT_LAYOUT_FIXTURE="$fixture"
 cat > "$fixture/layout.yaml" <<'YAML'
 services:
@@ -56,8 +57,10 @@ services:
       - ${IOT_LAYOUT_FIXTURE:?}/cloud-fixture.conf:/etc/nginx/conf.d/default.conf:ro
   mosquitto:
     depends_on: !reset {}
-    volumes:
-      - ${IOT_LAYOUT_FIXTURE:?}/registry.acl:/run/iot-registry/registry.acl:ro
+    volumes: !override
+      - ./config/mosquitto/stack.conf:/mosquitto/config/stack.conf:ro
+      - ${IOT_LAYOUT_FIXTURE:?}/registry:/run/iot-registry:ro
+      - mqtt-data:/mosquitto/data
   edge-uplink:
     image: ${IOT_LAYOUT_PROXY_IMAGE:?}
   cloud-uplink:

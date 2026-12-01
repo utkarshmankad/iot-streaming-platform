@@ -1,8 +1,10 @@
 use crate::{
+    metrics::Metrics,
     registry::{self, Assignment},
     wire,
 };
 use axum::{
+    Extension,
     body::Body,
     extract::State,
     http::{HeaderMap, StatusCode, header},
@@ -16,7 +18,10 @@ use iot_contracts::telemetry::{
 use prost::Message;
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::Arc,
+};
 use uuid::Uuid;
 
 pub const PATH: &str = "/internal/v1/telemetry/batches";
@@ -51,7 +56,12 @@ struct Sensor {
     max_value: Option<f64>,
 }
 
-pub async fn batch(State(pool): State<PgPool>, headers: HeaderMap, body: Body) -> Response {
+pub async fn batch(
+    State(pool): State<PgPool>,
+    Extension(metrics): Extension<Arc<Metrics>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
     let start = wire::now_ms();
     if !wire::protobuf_content_type(&headers) {
         return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
@@ -78,7 +88,7 @@ pub async fn batch(State(pool): State<PgPool>, headers: HeaderMap, body: Body) -
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    match ingest(&pool, &headers, input, start).await {
+    match ingest(&pool, &headers, input, start, &metrics).await {
         Ok(Some(reply)) => (
             [(header::CONTENT_TYPE, wire::PROTOBUF)],
             reply.encode_to_vec(),
@@ -116,6 +126,7 @@ async fn ingest(
     headers: &HeaderMap,
     batch: TelemetryBatch,
     start: Result<i64, sqlx::Error>,
+    metrics: &Metrics,
 ) -> Result<Option<TelemetryBatchResponse>, sqlx::Error> {
     let now = start?;
     let received = DateTime::<Utc>::from_timestamp_millis(now)
@@ -161,6 +172,27 @@ async fn ingest(
         persist(&mut tx, assignment.tenant, received, &valid, &mut results).await?;
     }
     tx.commit().await?;
+    let committed_ms = wire::now_ms().unwrap_or(now);
+    for (_, reading) in valid
+        .iter()
+        .filter(|(index, _)| results[*index].outcome == Outcome::Committed as i32)
+    {
+        metrics.record_ingest(
+            assignment.tenant,
+            "committed",
+            Some((
+                reading.bytes as u64,
+                (committed_ms - reading.gateway.timestamp_millis()).max(0) as f64 / 1000.0,
+            )),
+        );
+    }
+    for result in &results {
+        match result.outcome() {
+            Outcome::Duplicate => metrics.record_ingest(assignment.tenant, "duplicate", None),
+            Outcome::Rejected => metrics.record_ingest(assignment.tenant, "rejected", None),
+            _ => {}
+        }
+    }
     Ok(Some(TelemetryBatchResponse { results }))
 }
 

@@ -3,15 +3,17 @@
 mod browser;
 mod database;
 mod heartbeat;
+mod metrics;
 mod provision;
 mod registry;
 mod telemetry;
 mod wire;
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::State,
     http::StatusCode,
+    middleware,
     routing::{get, post},
 };
 use sqlx::PgPool;
@@ -34,12 +36,16 @@ async fn main() -> io::Result<()> {
 
     let app = if env::var_os("IOT_REGISTRY_JDBC_URL").is_some() {
         let pool = database::pool("iot_app", "IOT_REGISTRY_APP_PASSWORD").await?;
+        let metrics = metrics::Metrics::new(pool.clone())?;
         Router::new()
+            .route("/actuator/prometheus", get(metrics::scrape))
             .route("/actuator/health/readiness", get(database_readiness))
             .route(registry::PATH, get(registry::get))
             .route(heartbeat::PATH, post(heartbeat::observe))
             .route(telemetry::PATH, post(telemetry::batch))
             .merge(browser::routes(pool.clone())?)
+            .layer(middleware::from_fn(metrics::record_http))
+            .layer(Extension(metrics))
             .with_state(pool)
     } else {
         Router::new().route("/actuator/health/readiness", get(readiness))

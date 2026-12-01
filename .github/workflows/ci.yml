@@ -457,6 +457,8 @@ jobs:
       - run: docker load --input stack-images.tar.gz
       - name: Compare Java and Rust provisioning and internal APIs
         run: bash scripts/ci/rust-registry.sh
+      - name: Restore the verified Java fixture with the Rust backend
+        run: bash scripts/ci/recovery.sh --verify-rust
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rust-registry-parity
@@ -465,6 +467,8 @@ jobs:
             build/ci/rust-browser.json
             build/ci/rust-browser-hold.json
             build/ci/rust-browser-live.json
+            build/ci/rust-alarms.ndjson
+            build/ci/rust-recovery.json
           retention-days: 14
 
   ci-gate:

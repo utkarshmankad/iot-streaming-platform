@@ -305,6 +305,13 @@ def live(port):
     else:
         raise AssertionError("the Java gateway did not deliver readings for both tenants to Rust")
 
+    day = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    query = "/trends?" + urlencode({
+        "sensorId": SENSOR, "bucket": "1d",
+        "from": day.isoformat(), "to": (day + timedelta(days=1)).isoformat(),
+    })
+    check(browser.call(query)[0], 200)
+
     for enabled in (False, True):
         code, _, command = browser.call(f"/sensors/{SENSOR}/commands", "POST", {"enabled": enabled},
                                        **{"Idempotency-Key": str(uuid4()), "X-IoT-Tenant": A})

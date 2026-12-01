@@ -204,7 +204,7 @@ pub(super) async fn pending(
 }
 
 pub(super) enum Ack {
-    Accepted,
+    Accepted(Option<f64>),
     Missing,
     Conflict,
 }
@@ -252,7 +252,7 @@ pub(super) async fn acknowledge(
     if let Some(prior_at) = command.applied_at {
         return Ok(
             if prior_at == applied && command.actual_enabled == Some(actual) {
-                Ack::Accepted
+                Ack::Accepted(None)
             } else {
                 Ack::Conflict
             },
@@ -284,5 +284,7 @@ pub(super) async fn acknowledge(
     .bind(sensor)
     .execute(&mut **tx)
     .await?;
-    Ok(Ack::Accepted)
+    let latency = (status == "applied")
+        .then(|| (received - command.created_at).num_milliseconds().max(0) as f64 / 1000.0);
+    Ok(Ack::Accepted(latency))
 }

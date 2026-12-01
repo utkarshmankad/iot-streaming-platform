@@ -49,15 +49,18 @@ python3 scripts/ci/rust-browser.py --hold "$rust_port" > build/ci/rust-browser-h
 
 # Only the disposable hosted project's backend changes. The Java gateway and simulator
 # keep their original volumes and return through the existing React/Nginx entry point.
-cat > "$fixture/rust-candidate.yaml" <<'YAML'
-services:
-  backend:
-    image: iot-platform-rust-backend:dev
-    build: !reset null
-YAML
-stack -f "$fixture/rust-candidate.yaml" up -d --no-deps --no-build --pull never --wait --wait-timeout 90 backend
-stack -f "$fixture/rust-candidate.yaml" up -d --no-deps --no-build --pull never --force-recreate \
+stack -f compose.rust-backend.yaml up -d --no-deps --no-build --pull never --wait --wait-timeout 90 backend
+stack -f compose.rust-backend.yaml up -d --no-deps --no-build --pull never --force-recreate \
   --wait --wait-timeout 90 frontend
 stack up -d --no-deps --no-build --pull never --wait --wait-timeout 90 simulator gateway
 dashboard_port=$(stack port frontend 8080 | tail -1 | cut -d: -f2)
 python3 scripts/ci/rust-browser.py --live "$dashboard_port" > build/ci/rust-browser-live.json
+stack exec -T backend wget -qO- http://127.0.0.1:8080/actuator/prometheus |
+  awk '/^iot_ingest_gateway_to_commit_seconds_count / && $NF > 0 { ingest=1 }
+       /^iot_command_ack_seconds_count / && $NF >= 2 { commands=1 }
+       /^http_server_requests_seconds_count\{/ && /uri="\/api\/v1\/trends"/ && $NF > 0 { trends=1 }
+       END { exit !(ingest && commands && trends) }'
+
+# Exercise the same private alert path used by the Java reference deployment.
+IOT_HTTP_PORT="$dashboard_port" bash scripts/ci/alarms.sh
+mv build/ci/alarms.ndjson build/ci/rust-alarms.ndjson

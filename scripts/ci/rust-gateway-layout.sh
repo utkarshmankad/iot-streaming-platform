@@ -23,7 +23,11 @@ stack() {
 }
 
 cleanup() {
+  local status=$?
   if [[ -f "$fixture/layout.yaml" ]]; then
+    if (( status != 0 )); then
+      stack logs --no-color --tail 30 backend edge-uplink cloud-uplink mosquitto gateway >&2 || true
+    fi
     stack down --volumes || return
   fi
   rm -rf "$fixture"

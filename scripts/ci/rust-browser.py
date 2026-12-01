@@ -308,7 +308,7 @@ def live(port, credentials=".env.test", project="iot-platform-ci"):
             break
         time.sleep(1)
     else:
-        raise AssertionError("the Java gateway did not deliver readings for both tenants to Rust")
+        raise AssertionError("the gateway did not deliver readings for both tenants")
 
     day = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     query = "/trends?" + urlencode({
@@ -329,7 +329,8 @@ def live(port, credentials=".env.test", project="iot-platform-ci"):
                 break
             time.sleep(1)
         else:
-            raise AssertionError("the Java gateway and simulator did not acknowledge the Rust command")
+            raise AssertionError("the gateway and simulator did not acknowledge the command")
+    return command["commandId"]
 
 
 def main():

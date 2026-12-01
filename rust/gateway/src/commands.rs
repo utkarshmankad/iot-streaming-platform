@@ -54,7 +54,7 @@ async fn buffer_acks(link: Link, mut inbound: mpsc::Receiver<Received>) {
 }
 
 async fn send_acks(link: Link) {
-    let mut interval = tokio::time::interval(POLL_INTERVAL);
+    let mut interval = tokio::time::interval(Duration::from_millis(60));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         interval.tick().await;
@@ -67,6 +67,7 @@ async fn send_acks(link: Link) {
             Ok(None) => continue,
             Err(error) => {
                 crate::log_sqlite("acknowledgment read", link.scope.tenant, &error);
+                tokio::time::sleep(POLL_INTERVAL).await;
                 continue;
             }
         };
@@ -75,6 +76,7 @@ async fn send_acks(link: Link) {
                 "Gateway found an invalid queued command ID for tenant {}",
                 link.scope.tenant
             );
+            tokio::time::sleep(POLL_INTERVAL).await;
             continue;
         }
         let path = format!("/internal/v1/commands/{}/ack", ack.command);
@@ -93,15 +95,21 @@ async fn send_acks(link: Link) {
                     | StatusCode::NOT_FOUND
                     | StatusCode::CONFLICT
             )
-        }) && let Err(error) = link
-            .spool
-            .lock()
-            .await
-            .finish_ack(link.scope.tenant, &ack.command)
-            .await
-        {
-            crate::log_sqlite("acknowledgment cleanup", link.scope.tenant, &error);
+        }) {
+            match link
+                .spool
+                .lock()
+                .await
+                .finish_ack(link.scope.tenant, &ack.command)
+                .await
+            {
+                Ok(()) => continue,
+                Err(error) => {
+                    crate::log_sqlite("acknowledgment cleanup", link.scope.tenant, &error)
+                }
+            }
         }
+        tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
 

@@ -390,11 +390,31 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  rust-contracts:
+    name: Rust contracts
+    runs-on: ubuntu-latest
+    needs: detect
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Protobuf compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y protobuf-compiler
+      - name: Check the Rust contracts
+        working-directory: rust
+        run: |
+          rustup show
+          cargo fmt --all --check
+          cargo clippy --workspace --locked --all-targets -- -D warnings
+          cargo test --workspace --locked
+
   ci-gate:
     name: CI gate
     runs-on: ubuntu-latest
     if: always()
-    needs: [detect, pr-hygiene, repo-guards, style, unit, integration, static-analysis, codeql, dependencies, container, coverage, smoke, performance]
+    needs: [detect, pr-hygiene, repo-guards, style, unit, integration, static-analysis, codeql, dependencies, container, coverage, smoke, performance, rust-contracts]
     steps:
       - name: Verify every required stage
         env:

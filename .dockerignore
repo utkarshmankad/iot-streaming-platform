@@ -11,3 +11,5 @@
 backups
 logs
 run-artifacts
+
+rust/target

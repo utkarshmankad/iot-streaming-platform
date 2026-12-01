@@ -49,6 +49,7 @@ services:
     image: iot-platform-backend:${IOT_STACK_IMAGE_TAG:-local}
     build:
       context: .
+      target: java-runtime
       args:
         SERVICE: backend
     environment:
@@ -68,6 +69,7 @@ services:
     image: iot-platform-gateway:${IOT_STACK_IMAGE_TAG:-local}
     build:
       context: .
+      target: java-runtime
       args:
         SERVICE: gateway
     environment:
@@ -91,6 +93,7 @@ services:
     image: iot-platform-simulator:${IOT_STACK_IMAGE_TAG:-local}
     build:
       context: .
+      target: java-runtime
       args:
         SERVICE: simulator
     group_add: ["1883"]

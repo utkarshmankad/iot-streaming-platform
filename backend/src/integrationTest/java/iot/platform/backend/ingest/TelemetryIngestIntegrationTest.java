@@ -225,9 +225,9 @@ class TelemetryIngestIntegrationTest {
         var rows =
             sql.executeQuery(
                 """
-                SELECT tenant_id, value, observed_at, gateway_received_at, backend_received_at, payload_bytes
-                FROM telemetry.readings ORDER BY tenant_id
-                """)) {
+            SELECT tenant_id, value, observed_at, gateway_received_at, backend_received_at, payload_bytes
+            FROM telemetry.readings ORDER BY tenant_id
+            """)) {
       assertTrue(rows.next());
       assertEquals(TENANT_A, rows.getString("tenant_id"));
       assertEquals(20.1, rows.getDouble("value"));
@@ -255,8 +255,7 @@ class TelemetryIngestIntegrationTest {
               .getResults(0)
               .getReasonCode());
       sql.execute(
-          "UPDATE registry.sensor_schema_versions SET accepted=true,max_value=100 WHERE"
-              + " type_code='oxygen'");
+          "UPDATE registry.sensor_schema_versions SET accepted=true,max_value=100 WHERE type_code='oxygen'");
       sql.execute("UPDATE registry.devices SET status='disabled'");
       assertEquals(
           "unassigned-sensor",
@@ -381,9 +380,9 @@ class TelemetryIngestIntegrationTest {
       try (var badWrite =
           app.prepareStatement(
               """
-              INSERT INTO telemetry.event_receipts (tenant_id, sensor_id, event_id, fingerprint)
-              VALUES (?::uuid, ?::uuid, ?::uuid, ?)
-              """)) {
+          INSERT INTO telemetry.event_receipts (tenant_id, sensor_id, event_id, fingerprint)
+          VALUES (?::uuid, ?::uuid, ?::uuid, ?)
+          """)) {
         badWrite.setString(1, TENANT_B);
         badWrite.setString(2, SENSOR);
         badWrite.setString(3, new UUID(0, 999).toString());
@@ -521,8 +520,7 @@ class TelemetryIngestIntegrationTest {
     var body = batch(reading("1", TENANT_A, event(20, now, 42), now));
     try (var sql = owner.createStatement()) {
       sql.execute(
-          "ALTER TABLE telemetry.readings ADD CONSTRAINT fixture_failure CHECK (value <> 42) NOT"
-              + " VALID");
+          "ALTER TABLE telemetry.readings ADD CONSTRAINT fixture_failure CHECK (value <> 42) NOT VALID");
       var failed =
           http.send(request(endpoint, TOKEN_A, body), HttpResponse.BodyHandlers.discarding());
       assertEquals(503, failed.statusCode());
@@ -564,18 +562,18 @@ class TelemetryIngestIntegrationTest {
           count(
               statement,
               """
-              SELECT count(*) FROM timescaledb_information.dimensions
-              WHERE hypertable_schema='telemetry' AND hypertable_name='readings'
-                AND column_name='observed_at' AND time_interval=interval '1 day'
-              """));
+          SELECT count(*) FROM timescaledb_information.dimensions
+          WHERE hypertable_schema='telemetry' AND hypertable_name='readings'
+            AND column_name='observed_at' AND time_interval=interval '1 day'
+          """));
       assertEquals(
           2,
           count(
               statement,
               """
-              SELECT count(*) FROM timescaledb_information.chunks
-              WHERE hypertable_schema='telemetry' AND hypertable_name='readings'
-              """));
+          SELECT count(*) FROM timescaledb_information.chunks
+          WHERE hypertable_schema='telemetry' AND hypertable_name='readings'
+          """));
     }
   }
 

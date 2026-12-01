@@ -4,6 +4,7 @@
 import argparse
 import fcntl
 import json
+import math
 import os
 import re
 import secrets
@@ -12,6 +13,7 @@ import sys
 import time
 from pathlib import Path
 from runpy import run_path
+from urllib.parse import urlencode
 
 from calibrate import DAY_SECONDS, utc
 from recovery import atomic, write_stream
@@ -20,11 +22,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/ci"))
 fault = run_path(str(ROOT / "scripts/ci/telemetry-faults.py"))
 Suite, eventually, require, TENANTS = (fault[name] for name in ("Suite", "eventually", "require", "TENANTS"))
+Browser = fault["Browser"]
 GEN, OUTBOX, SPOOL, OLDEST, ACCEPTED = (fault[name] for name in ("GEN", "OUTBOX", "SPOOL", "OLDEST", "ACCEPTED"))
 GW_BYTES = "iot_gateway_spool_bytes"
 DELIVERED = "iot_gateway_delivered_events_total"
 DROPPED = "iot_simulator_dropped_events_total"
-SAMPLE_SECONDS = 60
+PROBE_SENSOR = fault["SENSORS"][0]
+QUARTER_SECONDS = 15 * 60
 STREAMS_PER_TYPE = 10
 STREAMS_PER_TENANT = STREAMS_PER_TYPE * len(fault["SENSORS"])
 CREDENTIAL_NAMES = (
@@ -86,6 +90,10 @@ def reconcile_closed_run(runner, folder):
 
 
 class Drill(Suite):
+    partition_seconds = DAY_SECONDS
+    sample_seconds = 60
+    gateway_platform = "linux/arm64"
+
     def __init__(self, folder, state):
         self.folder = folder
         self.state = state
@@ -94,7 +102,7 @@ class Drill(Suite):
         tag = state["image_tag"]
         self.environment = dict(
             os.environ, IOT_STACK_IMAGE_TAG=tag, IOT_RUST_BACKEND_TAG=tag,
-            IOT_RUST_GATEWAY_TAG=tag, IOT_RUST_GATEWAY_PLATFORM="linux/arm64",
+            IOT_RUST_GATEWAY_TAG=tag, IOT_RUST_GATEWAY_PLATFORM=self.gateway_platform,
             IOT_PRIVATE_LINK_STATE=str(state_dir), IOT_EDGE_STORAGE=str(state_dir / "storage"),
             IOT_HTTP_PORT="0", IOT_STACK_SIM_STREAMS_PER_TYPE=str(STREAMS_PER_TYPE),
             IOT_STACK_SIM_SEED="20260301", IOT_STACK_GATEWAY_MAX_BYTES_PER_TENANT="640000000",
@@ -156,16 +164,16 @@ class Drill(Suite):
         credit = active_increment(previous, current)
         elapsed = current["epoch"] - previous["epoch"]
         gaps = self.state["gaps"]
-        if elapsed > 2 * SAMPLE_SECONDS or elapsed < 0:
+        if elapsed > 2 * self.sample_seconds or elapsed < 0:
             gaps = [*gaps, {"from": utc(previous["epoch"]), "to": utc(current["epoch"]),
                            "wall_seconds": elapsed, "credited_seconds": credit}]
         active = self.state["active_seconds"] + credit
         self.append_sample(current)
         self.checkpoint(previous=current, active_seconds=active, gaps=gaps)
-        if active >= DAY_SECONDS / 2 and "restart" not in self.state:
+        if active >= self.partition_seconds / 2 and "restart" not in self.state:
             self.checkpoint(phase="restarting-gateway", restart_sample=current)
             return
-        if active >= DAY_SECONDS:
+        if active >= self.partition_seconds:
             require(all(current["spool"][tenant] > 0 for tenant in TENANTS), "A tenant has no queued readings")
             firing = self.backlog_alarm_tenants("partition", "firing")
             self.checkpoint(phase="reconnecting", peak=current, partition_ended_at=utc(current["epoch"]),
@@ -202,12 +210,68 @@ class Drill(Suite):
         if not (any(current["spool"].values()) or any(current["pending"].values())):
             self.checkpoint(phase="reconciling", drained_at=utc(current["epoch"]))
 
+    def verify_replayed_trends(self):
+        # Probe the busiest quarter in each tenant that contains observations from the partition.
+        started = math.ceil(self.state["first"]["epoch"])
+        ended = math.floor(self.state["peak"]["epoch"])
+        windows = dict((tenant, (first, count)) for tenant, first, count in json.loads(self.sql(f"""
+            WITH backed_up AS (
+                SELECT tenant_id, public.time_bucket(interval '15 minutes', observed_at) AS first,
+                       count(*) AS samples
+                FROM telemetry.readings
+                WHERE sensor_id = '{PROBE_SENSOR}'
+                  AND observed_at >= to_timestamp({started}) AND observed_at < to_timestamp({ended})
+                GROUP BY tenant_id, first
+            ), selected AS (
+                SELECT DISTINCT ON (tenant_id) tenant_id, extract(epoch FROM first) AS start_epoch, samples
+                FROM backed_up ORDER BY tenant_id, samples DESC, first
+            )
+            SELECT coalesce(json_agg(json_build_array(tenant_id, start_epoch, samples)), '[]'::json)
+            FROM selected
+        """)))
+        require(set(windows) == set(TENANTS), "A tenant has no replayed readings in a trend window")
+        port = self.run("port", "frontend", "8080").stdout.decode().strip().rsplit(":", 1)[1]
+        evidence = {}
+        for tenant, operator in zip(TENANTS, ("a", "b")):
+            epoch, replayed = windows[tenant]
+            first, last = int(epoch), int(epoch) + QUARTER_SECONDS
+            expected = json.loads(self.sql(f"""
+                SELECT json_build_array(count(*), min(value), max(value), avg(value))
+                FROM telemetry.readings
+                WHERE tenant_id = '{tenant}' AND sensor_id = '{PROBE_SENSOR}'
+                  AND observed_at >= to_timestamp({first}) AND observed_at < to_timestamp({last})
+            """))
+            browser = Browser(self.folder / "stack.env", port, operator)
+            url = "/trends?" + urlencode({"sensorId": PROBE_SENSOR, "bucket": "15m",
+                                         "from": utc(first), "to": utc(last)})
+
+            def matching_bucket():
+                code, response = browser.call(url)
+                require(code == 200, f"Replay trend request failed for tenant {tenant} (HTTP {code})")
+                series, = response["series"]
+                point, = series["buckets"]
+                if point["count"] == expected[0] and all(
+                    math.isclose(point[key], value, rel_tol=1e-12, abs_tol=1e-8)
+                    for key, value in zip(("min", "max", "mean"), expected[1:])
+                ):
+                    return point
+                return None
+
+            point = eventually(f"the replayed 15-minute trend for tenant {tenant}", matching_bucket, timeout=90)
+            evidence[tenant] = {"from": utc(first), "to": utc(last), "partition_observations": replayed,
+                                "count": point["count"], "min": point["min"], "max": point["max"],
+                                "mean": point["mean"]}
+        return evidence
+
     def reconcile_exports(self):
+        if "replayed_trends" not in self.state:
+            self.checkpoint(replayed_trends=self.verify_replayed_trends())
         if "backlog_alarm_resolved" not in self.state:
             deadline = time.monotonic() + 90
+            fired = set(self.state["backlog_alarm_fired"])
             while True:
                 resolved = self.backlog_alarm_tenants("recovery", "resolved")
-                if set(TENANTS) <= resolved or time.monotonic() >= deadline:
+                if fired <= resolved or time.monotonic() >= deadline:
                     break
                 time.sleep(5)
             # Capture resolutions while the receiver can still see both running services.
@@ -226,6 +290,7 @@ class Drill(Suite):
                                                      / replay_seconds for tenant in TENANTS}},
             "gateway_restart": self.state["restart"],
             "partition_end_sample": self.state["peak"], "reconciliation": reconciliation,
+            "replayed_trends_15m": self.state["replayed_trends"],
             "backlog_alarm_fired": self.state["backlog_alarm_fired"],
             "backlog_alarm_resolved": self.state["backlog_alarm_resolved"],
         }
@@ -256,7 +321,7 @@ class Drill(Suite):
                 except (RuntimeError, subprocess.SubprocessError):
                     print("A sample was unavailable. The drill will retry from its checkpoint.", file=sys.stderr)
                 if self.state["phase"] == phase:
-                    time.sleep(SAMPLE_SECONDS)
+                    time.sleep(self.sample_seconds)
 
 
 def initialize(folder, run_id, tag):

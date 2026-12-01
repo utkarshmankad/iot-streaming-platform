@@ -52,6 +52,13 @@ def active_increment(previous, current):
     return min(elapsed, min(counts) / STREAMS_PER_TENANT)
 
 
+def gateway_space_available(runner):
+    metrics = runner.exec("gateway", "wget", "-qO-", "http://127.0.0.1:8080/actuator/prometheus")
+    match = re.search(r"^iot_gateway_spool_storage_available_bytes\s+(\d+)\s*$", metrics, re.MULTILINE)
+    require(match is not None, "Missing gateway storage availability metric")
+    return int(match[1])
+
+
 def reconcile_closed_run(runner, folder):
     runner.run("stop", "-t", "30", "simulator", "gateway", timeout=55)
     snapshot = runner.snapshot_database("simulator", "simulator.sqlite", folder)
@@ -111,6 +118,7 @@ class Drill(Suite):
             "dropped": simulator[DROPPED], "accepted": gateway[ACCEPTED],
             "spool": gateway[SPOOL], "oldest_seconds": gateway[OLDEST],
             "spool_payload_bytes": gateway[GW_BYTES], "delivered": gateway[DELIVERED],
+            "gateway_storage_available_bytes": gateway_space_available(self),
         }
 
     def append_sample(self, sample):
@@ -122,11 +130,15 @@ class Drill(Suite):
         (self.folder / f"alarms-{phase}.ndjson").write_text(rows + "\n", encoding="utf-8")
         return [json.loads(line) for line in rows.splitlines()]
 
+    def backlog_alarm_tenants(self, phase, status):
+        return {row["tenant"] for row in self.alarm_history(phase)
+                if row.get("name") == "DeliveryStalled" and row.get("status") == status}
+
     def boot(self):
         subprocess.run(["sh", "scripts/private-link-init.sh", self.environment["IOT_PRIVATE_LINK_STATE"],
                         self.environment["IOT_EDGE_STORAGE"]], cwd=ROOT, check=True, timeout=60)
         self.run("up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "180", timeout=205)
-        eventually("live telemetry for both tenants", lambda: set(self.committed()) == set(TENANTS), timeout=90)
+        eventually("live telemetry for both tenants", lambda: all(self.committed().values()), timeout=90)
         self.checkpoint(phase="cutting")
 
     def cut(self):
@@ -155,10 +167,9 @@ class Drill(Suite):
             return
         if active >= DAY_SECONDS:
             require(all(current["spool"][tenant] > 0 for tenant in TENANTS), "A tenant has no queued readings")
-            alarms = self.alarm_history("partition")
+            firing = self.backlog_alarm_tenants("partition", "firing")
             self.checkpoint(phase="reconnecting", peak=current, partition_ended_at=utc(current["epoch"]),
-                            backlog_alarm_fired=any(row.get("name") == "DeliveryStalled"
-                                                    and row.get("status") == "firing" for row in alarms))
+                            backlog_alarm_fired=sorted(firing))
 
     def restart_gateway(self):
         previous = self.state["restart_sample"]
@@ -182,7 +193,7 @@ class Drill(Suite):
         current = self.sample()
         self.append_sample(current)
         if all(current["spool"][tenant] < 1000 for tenant in TENANTS):
-            self.checkpoint(phase="draining", live_replay_finished_at=utc(current["epoch"]))
+            self.checkpoint(phase="draining", live_replay_end=current)
 
     def drain_sample(self):
         self.silence(True)
@@ -192,18 +203,31 @@ class Drill(Suite):
             self.checkpoint(phase="reconciling", drained_at=utc(current["epoch"]))
 
     def reconcile_exports(self):
+        if "backlog_alarm_resolved" not in self.state:
+            deadline = time.monotonic() + 90
+            while True:
+                resolved = self.backlog_alarm_tenants("recovery", "resolved")
+                if set(TENANTS) <= resolved or time.monotonic() >= deadline:
+                    break
+                time.sleep(5)
+            # Capture resolutions while the receiver can still see both running services.
+            self.checkpoint(backlog_alarm_resolved=sorted(resolved))
         reconciliation = reconcile_closed_run(self, self.folder)
-        alarms = self.alarm_history("recovery")
+        start, end = self.state["peak"], self.state["live_replay_end"]
+        replay_seconds = end["epoch"] - self.state["reconnected_epoch"]
+        require(replay_seconds > 0, "The recorded live replay interval is invalid")
         report = {
             "active_seconds": self.state["active_seconds"], "sleep_or_unobserved_gaps": self.state["gaps"],
             "started_at": self.state["started_at"], "partition_ended_at": self.state["partition_ended_at"],
             "partition_wall_seconds": self.state["peak"]["epoch"] - self.state["first"]["epoch"],
             "reconnected_at": self.state["reconnected_at"], "drained_at": self.state["drained_at"],
+            "live_replay": {"seconds": replay_seconds, "spool_end": end["spool"],
+                            "delivered_per_second": {tenant: (end["delivered"][tenant] - start["delivered"][tenant])
+                                                     / replay_seconds for tenant in TENANTS}},
             "gateway_restart": self.state["restart"],
             "partition_end_sample": self.state["peak"], "reconciliation": reconciliation,
             "backlog_alarm_fired": self.state["backlog_alarm_fired"],
-            "backlog_alarm_resolved": any(row.get("name") == "DeliveryStalled"
-                                          and row.get("status") == "resolved" for row in alarms),
+            "backlog_alarm_resolved": self.state["backlog_alarm_resolved"],
         }
         report["no_dropped_or_rejected"] = all(not counts.get("dropped") and not counts.get("rejected")
                                               for counts in reconciliation["tenants"].values())
@@ -220,8 +244,9 @@ class Drill(Suite):
             elif phase == "restarting-gateway":
                 self.restart_gateway()
             elif phase == "reconnecting":
+                started = time.time()
                 self.run("start", "cloud-uplink")
-                self.checkpoint(phase="replaying", reconnected_at=utc(time.time()))
+                self.checkpoint(phase="replaying", reconnected_at=utc(started), reconnected_epoch=started)
             elif phase == "reconciling":
                 self.reconcile_exports()
             else:

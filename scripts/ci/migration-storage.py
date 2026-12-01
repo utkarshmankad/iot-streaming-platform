@@ -12,15 +12,10 @@ sys.path.insert(0, str(ROOT / "scripts"))
 drill = run_path(str(ROOT / "scripts/migration-outage.py"))
 Suite, eventually, require, tenants = (drill[key] for key in ("Suite", "eventually", "require", "TENANTS"))
 SPOOL, OUTBOX, DROPPED = (drill[key] for key in ("SPOOL", "OUTBOX", "DROPPED"))
+gateway_space_available = drill["gateway_space_available"]
 
 REPORT = ROOT / "build/ci/rust-storage-fault.json"
 FILLER = "/var/lib/iot/.m5-ci-spool-filler"
-
-
-def bytes_available(runner):
-    values = runner.exec("gateway", "wget", "-qO-", "http://127.0.0.1:8080/actuator/prometheus")
-    return int(next(line.split()[1] for line in values.splitlines()
-                    if line.startswith("iot_gateway_spool_storage_available_bytes ")))
 
 
 def fill_scratch(runner):
@@ -37,8 +32,8 @@ def fill_scratch(runner):
 
 def verify(runner, folder):
     runner.run("up", "-d", "--no-build", "--wait", "--wait-timeout", "180", timeout=205)
-    eventually("live Rust telemetry for both tenants", lambda: set(runner.committed()) == set(tenants))
-    initial = bytes_available(runner)
+    eventually("live Rust telemetry for both tenants", lambda: all(runner.committed().values()))
+    initial = gateway_space_available(runner)
     require(0 < initial <= 16 * 1024 * 1024, "Rust gateway metrics do not reflect the scratch filesystem")
     runner.run("stop", "backend")
 
@@ -48,7 +43,7 @@ def verify(runner, folder):
 
     before = eventually("durably queued readings for both tenants", admitted)
     fill_scratch(runner)
-    require(bytes_available(runner) == 0, "The gateway did not report the exhausted filesystem")
+    require(gateway_space_available(runner) == 0, "The gateway did not report the exhausted filesystem")
 
     def retrying():
         logs = runner.run("logs", "--no-color", "gateway").stdout.decode()
@@ -62,7 +57,7 @@ def verify(runner, folder):
     during = runner.metrics("gateway", SPOOL)[SPOOL]
     require(all(during[tenant] >= before[tenant] for tenant in tenants), "Queued readings disappeared during the fault")
     runner.exec("gateway", "rm", "--", FILLER)
-    require(bytes_available(runner) > 0, "Freeing the scratch filler did not restore available space")
+    require(gateway_space_available(runner) > 0, "Freeing the scratch filler did not restore available space")
     runner.run("start", "backend")
     runner.silence(True)
     runner.drain()

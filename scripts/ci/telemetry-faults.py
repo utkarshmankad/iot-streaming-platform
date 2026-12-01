@@ -393,6 +393,7 @@ class Suite:
         result = self.run(
             "exec", "-T", "mosquitto", "sh", "-ec",
             'case "$2" in device-a) password="$DEVICE_A_PASSWORD";; '
+            'device-b) password="$DEVICE_B_PASSWORD";; '
             'gateway-a) password="$GATEWAY_A_PASSWORD";; *) exit 2;; esac; '
             'exec mosquitto_pub -V mqttv5 -h 127.0.0.1 -u "$2" -P "$password" '
             '-q 1 -d -t "$1" -s', "fixture", topic, principal, payload=body, check=False)

@@ -91,13 +91,16 @@ def registry_http_status():
     return int(match[1]) if match else None
 
 
-def boot_gateway(rust):
-    overlay = "compose.rust-gateway.yaml"
-    if overlay in COMPOSE and not rust:
+def use_overlay(overlay, enabled):
+    if overlay in COMPOSE and not enabled:
         index = COMPOSE.index(overlay)
         del COMPOSE[index - 1:index + 1]
-    elif rust and overlay not in COMPOSE:
+    elif enabled and overlay not in COMPOSE:
         COMPOSE.extend(("-f", overlay))
+
+
+def boot_gateway(rust):
+    use_overlay("compose.rust-gateway.yaml", rust)
     compose("up", "-d", "--no-deps", "--no-build", "--pull", "never",
             "--force-recreate", "--wait", "--wait-timeout", "45", "gateway")
 
@@ -179,7 +182,7 @@ def run_response_loss_handoffs():
     return evidence
 
 
-def verify():
+def require_fresh_project():
     require(not run("docker", "ps", "-aq", "--filter",
                     f"label=com.docker.compose.project={PROJECT}").stdout.strip(),
             "Private-link drill needs a fresh disposable Compose project")
@@ -187,6 +190,10 @@ def verify():
                     f"label=com.docker.compose.project={PROJECT}").stdout.strip(),
             "Private-link drill found existing project volumes")
     require(not STATE.exists(), "Private-link drill needs an unused fixture storage directory")
+
+
+def verify():
+    require_fresh_project()
     try:
         run("./scripts/stack.sh", "private-link", "up-built", capture=False)
         if RUST_GATEWAY:

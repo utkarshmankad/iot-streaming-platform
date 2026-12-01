@@ -86,7 +86,26 @@ Build and test M5.1–M5.4 on `work/rust-migration` while the Java soak and M4.4
 
 - [x] **M5.4.1.** Test all four Java/Rust backend and gateway combinations. Verify tenant isolation, trend accuracy, and sensor controls.
 - [ ] **M5.4.2.** Repeat the 24-active-hour outage and replay drill, storage and restart faults, and backup and restore. Reconcile both tenants’ event IDs. [Rust outage runbook](docs/pilot-faults.md#rust-migration-outage-drill).
-- [ ] **M5.4.3.** Benchmark each replacement independently under the same load and durability settings. Record image size, RAM, CPU per reading, p95/p99 latency, and backlog drain time.
+- [x] **M5.4.3.** Benchmark each replacement independently under the same load and durability settings. Record image size, RAM, CPU per reading, p95/p99 latency, and backlog drain time.
+
+#### Hosted benchmark
+
+All three cases ran on the same four-vCPU x86-64 GitHub runner with fresh volumes, the private-link simulation, the four-CPU gateway limit, and 60 one-hertz streams per tenant. The steady window followed a 45-second warmup and included 180 browser trend requests. Docker image sizes use decimal MB. RAM is the median and peak sampled container working set with inactive file cache excluded. [Benchmark artifact](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46727181793/artifacts/15533113804).
+
+| Component and comparison | Image (MB) | RAM median / peak (MiB) | CPU (µs per committed reading) |
+| --- | ---: | ---: | ---: |
+| Java backend, Java/Java baseline | 109.3 | 223.8 / 226.0 | 465 |
+| Rust backend, paired with Java gateway | 9.5 | 2.5 / 2.8 | 129 |
+| Java gateway, Java/Java baseline | 114.9 | 202.5 / 203.9 | 603 |
+| Rust gateway, paired with Java backend | 10.5 | 30.5 / 30.9 | 454 |
+
+| Backend / gateway | Steady readings/s | Ingest p95 / p99 (s) | 15-minute trend p95 / p99 (ms) | Queued readings after 30 s | Drain (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Java / Java | 119.8 | 1.43 / 1.49 | 8.1 / 13.5 | 3,637 | 4.82 |
+| Rust / Java | 121.0 | 1.43 / 1.49 | 6.0 / 10.2 | 3,600 | 5.76 |
+| Java / Rust | 120.2 | 1.43 / 1.49 | 9.0 / 16.3 | 3,658 | 5.79 |
+
+Ingest latency estimates interpolate within the 1.0–1.5 second receipt-to-commit histogram bucket. The simulator was stopped during the drain measurement so each case replayed a fixed backlog. M5.5 uses the completed local Java report for release comparison.
 
 ### M5.5 · Validate and cut over after M4.4
 
@@ -203,3 +222,5 @@ Record changes to milestone sequence, tasks or exit gates here in the same pull 
 | M5.4.1 Java and Rust compatibility matrix · 2026-12-02 | [PR #101](https://github.com/utkarshmankad/iot-streaming-platform/pull/101) | Verified Java/Java, Java/Rust, Rust/Java, and Rust/Rust with the same private link and browser entry point. All pairings preserved tenant isolation with overlapping MQTT IDs, applied live pause and resume, and matched raw counts, minimum, maximum, and mean at 15-minute, hourly, daily, and weekly resolutions. [Required CI and matrix evidence](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46718347025/artifacts/15526182744). |
 | M5.4.3 Java locking follow-up · 2026-12-02 | [PR #103](https://github.com/utkarshmankad/iot-streaming-platform/pull/103) | Recorded the HTTP 503 from concurrent Java ingest in FU-11 for an isolated diagnosis with the pinned TimescaleDB image. |
 | M5.4.2 Rust storage and restore preparation · 2026-12-02 | [PR #102](https://github.com/utkarshmankad/iot-streaming-platform/pull/102) | Verified `SQLITE_FULL` on a 16 MiB scratch spool and reconciled 330 readings across both tenants with zero duplicate rows and no unexplained losses. The Rust-to-Rust point-in-time restore recovered all 48 queued readings. M5.4.2 remains open for the full outage. [Required CI and recovery evidence](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46724764071/artifacts/15532107155). |
+| M5.4.3 Independent Rust runtime benchmarks · 2026-12-02 | [PR #103](https://github.com/utkarshmankad/iot-streaming-platform/pull/103) | Compared the Java pair with each Rust replacement under the same hosted workload and durability settings. Preserved Docker image sizes, RAM, CPU per committed reading, ingest and trend p95/p99, and backlog drain durations. [Required CI](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46727181793/attempts/2) · [Benchmark evidence](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46727181793/artifacts/15533113804). |
+| M5.4.2 Short Rust outage rehearsal · 2026-12-02 | [PR #106](https://github.com/utkarshmankad/iot-streaming-platform/pull/106) | Accumulated 81 active seconds over 91 elapsed seconds on the hosted private-link profile. The gateway restart preserved all 5,593 queued readings. Both tenants reconciled all 13,978 generated readings with zero unexplained losses or duplicate rows, and their replayed 15-minute trends matched raw TimescaleDB readings. [Required CI and rehearsal evidence](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46729726543/artifacts/15535800364). |

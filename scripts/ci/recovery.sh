@@ -4,12 +4,14 @@ cd "$(dirname "$0")/../.."
 export PYTHONDONTWRITEBYTECODE=1
 
 fixture_only=false
-if [[ "${1:-}" == "--fixture-only" ]]; then
-  fixture_only=true
-  shift
-fi
+restore_backend=java
+case "${1:-}" in
+  "") ;;
+  --fixture-only) fixture_only=true; shift ;;
+  --verify-rust) restore_backend=rust; shift ;;
+esac
 if (( $# )); then
-  printf '%s\n' 'Usage: scripts/ci/recovery.sh [--fixture-only]' >&2
+  printf '%s\n' 'Usage: scripts/ci/recovery.sh [--fixture-only|--verify-rust]' >&2
   exit 2
 fi
 keep_fixture=false
@@ -37,9 +39,11 @@ archive_move() {
     mv "/archive/$system_id/$1" "/archive/$system_id/$2"
 }
 restore_stack() {
+  local overlays=(-f compose.yaml -f compose.recovery.yaml)
+  if [[ "$restore_backend" == rust ]]; then overlays+=(-f compose.rust-backend.yaml); fi
   IOT_HTTP_PORT=$restore_port IOT_RESTORE_WAL="$target/wal/$system_id" \
     docker compose --env-file "$target/$backup_id/stack.env" --profile test -p "$project" \
-    -f compose.yaml -f compose.recovery.yaml "$@"
+    "${overlays[@]}" "$@"
 }
 restored_db() {
   restore_stack exec -T timescaledb psql -XqAt -U iot -d iot -v ON_ERROR_STOP=1 -c "$1"
@@ -141,23 +145,35 @@ done
 [[ -f "$target/wal/$system_id/$segment.gz" ]]
 restore_started=true
 report=$(python3 scripts/recovery.py test restore "$backup_id" "$restore_name" \
-  --target-time "$recovery_time" --port "$restore_port" | tail -1)
+  --target-time "$recovery_time" --port "$restore_port" --backend "$restore_backend" | tail -1)
 [[ "$(restored_db "SELECT string_agg(sample,',' ORDER BY sample) FROM public.recovery_fixture")" == 'base,wanted' ]]
 [[ "$(restored_db "SELECT status FROM registry.commands WHERE command_id='00000000-0000-4000-8000-000000000044'")" == "superseded" ]]
 [[ "$(restored_db "SELECT version_floor>77 FROM registry.restore_generations")" == "t" ]]
 [[ "$(source_db 'SELECT count(*) FROM public.recovery_fixture')" == 3 ]]
 curl -fsS "http://127.0.0.1:$restore_port/healthz" | grep -Fx ok
+if [[ "$restore_backend" == rust ]]; then
+  rust_image=$(docker image inspect --format '{{.Id}}' iot-platform-rust-backend:dev)
+  [[ "$(docker inspect --format '{{.Image}}' "$(restore_stack ps -q backend)")" == "$rust_image" ]]
+fi
 
 # The isolated hold serves browser reads and blocks mutating sensor controls.
 python3 scripts/ci/recovery_browser.py .env.test "$restore_port" hold
 python3 scripts/recovery.py test resume "$restore_name" --drain-seconds 90
 python3 scripts/ci/recovery_browser.py .env.test "$restore_port" resumed
+if [[ "$restore_backend" == rust ]]; then
+  [[ "$(docker inspect --format '{{.Image}}' "$(restore_stack ps -q backend)")" == "$rust_image" ]]
+fi
 incident_at=$(source_db "SELECT clock_timestamp()")
 python3 scripts/recovery.py test measure-rpo "$restore_name" --incident-at "$incident_at"
 jq -e '.hold == false and .seconds_to_queryable > 0 and .seconds_to_confirm_backlog >= 0
   and (.tenant_inventory | length == 2)
   and (.queues_after_replay | length > 0 and all(.[]; .unconfirmed == 0))' "$report" >/dev/null
-cp "$report" build/ci/recovery.json
+if [[ "$restore_backend" == rust ]]; then
+  jq -e '.backend == "rust" and (.queues_after_replay | all(.[]; .unconfirmed == 0))' "$report" >/dev/null
+  cp "$report" build/ci/rust-recovery.json
+else
+  cp "$report" build/ci/recovery.json
+fi
 
 # Missing checkpoint WAL must fail checksum verification before recovery starts.
 checkpoint_wal=$(jq -er .checkpoint_wal.name "$target/$backup_id/manifest.json")

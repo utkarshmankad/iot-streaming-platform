@@ -4,9 +4,9 @@ use super::{
     reads,
     session::{Browser, reply},
 };
-use crate::{registry, wire};
+use crate::{metrics::Metrics, registry, wire};
 use axum::{
-    Json,
+    Extension, Json,
     body::Body,
     extract::{Path, State, rejection::JsonRejection},
     http::{HeaderMap, HeaderValue, StatusCode, header},
@@ -173,6 +173,7 @@ async fn pending_reply(pool: &PgPool, headers: HeaderMap) -> Result<Option<Vec<u
 
 pub async fn acknowledge(
     State(browser): State<Arc<Browser>>,
+    Extension(metrics): Extension<Arc<Metrics>>,
     headers: HeaderMap,
     Path(id): Path<String>,
     body: Body,
@@ -186,7 +187,7 @@ pub async fn acknowledge(
     if browser.restore_hold {
         return StatusCode::SERVICE_UNAVAILABLE;
     }
-    match apply_ack(&browser.pool, headers, id, body).await {
+    match apply_ack(&browser.pool, headers, id, body, &metrics).await {
         Ok(status) => status,
         Err(_) => StatusCode::SERVICE_UNAVAILABLE,
     }
@@ -197,6 +198,7 @@ async fn apply_ack(
     headers: HeaderMap,
     id: Uuid,
     body: Body,
+    metrics: &Metrics,
 ) -> Result<StatusCode, sqlx::Error> {
     if registry::bearer_token(&headers).is_none() {
         return Ok(StatusCode::UNAUTHORIZED);
@@ -223,7 +225,12 @@ async fn apply_ack(
     let outcome = command_store::acknowledge(&mut tx, scope, id, &ack, received).await?;
     tx.commit().await?;
     Ok(match outcome {
-        Ack::Accepted => StatusCode::NO_CONTENT,
+        Ack::Accepted(timing) => {
+            if let Some(seconds) = timing {
+                metrics.record_acknowledgment(seconds);
+            }
+            StatusCode::NO_CONTENT
+        }
         Ack::Missing => StatusCode::NOT_FOUND,
         Ack::Conflict => StatusCode::CONFLICT,
     })

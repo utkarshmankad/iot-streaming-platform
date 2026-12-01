@@ -135,17 +135,19 @@ manifest="$target/$backup_id/manifest.json"
 jq -e '.queued.gateway | length == 2 and all(.[]; . > 0)' "$manifest" >/dev/null
 python3 scripts/recovery.py test verify "$backup_id" >/dev/null
 
-# Publish only counts and integrity metadata from this disposable Java source.
-committed=$(source_db "SELECT json_object_agg(tenant_id, n)
-  FROM (SELECT tenant_id, count(*) AS n FROM telemetry.readings GROUP BY tenant_id) AS counts")
-jq --argjson committed "$committed" '{
-  java_revision: .repository_revision,
-  database_version: .database,
-  committed_per_tenant: $committed,
-  gateway_queued_per_tenant: .queued.gateway,
-  files: (.files | with_entries(select(.key == "database.tar.gz" or .key == "gateway.sqlite"))),
-  verified_utc
-}' "$manifest" > build/ci/migration-fixtures.json
+# Capture the baseline fixture metadata when the source uses Java.
+if [[ "$restore_gateway" == java ]]; then
+  committed=$(source_db "SELECT json_object_agg(tenant_id, n)
+    FROM (SELECT tenant_id, count(*) AS n FROM telemetry.readings GROUP BY tenant_id) AS counts")
+  jq --argjson committed "$committed" '{
+    java_revision: .repository_revision,
+    database_version: .database,
+    committed_per_tenant: $committed,
+    gateway_queued_per_tenant: .queued.gateway,
+    files: (.files | with_entries(select(.key == "database.tar.gz" or .key == "gateway.sqlite"))),
+    verified_utc
+  }' "$manifest" > build/ci/migration-fixtures.json
+fi
 
 # Keep the full verified bundle only when explicitly requested for a local drill.
 if [[ "$fixture_only" == true ]]; then
@@ -197,7 +199,7 @@ jq -e '.hold == false and .seconds_to_queryable > 0 and .seconds_to_confirm_back
   and (.queues_after_replay | length > 0 and all(.[]; .unconfirmed == 0))' "$report" >/dev/null
 if [[ "$restore_gateway" == rust ]]; then
   jq -e '.backend == "rust" and .gateway == "rust"' "$report" >/dev/null
-  cp "$report" build/ci/rust-stack-recovery.json
+  jq '. + {source_backend: "rust", source_gateway: "rust"}' "$report" > build/ci/rust-stack-recovery.json
 elif [[ "$restore_backend" == rust ]]; then
   jq -e '.backend == "rust" and (.queues_after_replay | all(.[]; .unconfirmed == 0))' "$report" >/dev/null
   cp "$report" build/ci/rust-recovery.json

@@ -1,15 +1,24 @@
 #![forbid(unsafe_code)]
 
-use axum::{Json, Router, routing::get};
-use std::{collections::BTreeMap, io};
-use tokio::net::TcpListener;
+use std::error::Error;
+use tokio::{net::TcpListener, signal};
 
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> io::Result<()> {
-    let app = Router::new().route(
-        "/actuator/health/readiness",
-        get(async || Json(BTreeMap::from([("status", "UP")]))),
-    );
+async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
+    let app = iot_gateway::router().await?;
     let listener = TcpListener::bind("0.0.0.0:8080").await?;
-    axum::serve(listener, app).await
+    #[cfg(unix)]
+    let mut terminate = signal::unix::signal(signal::unix::SignalKind::terminate())?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            #[cfg(unix)]
+            tokio::select! {
+                _ = terminate.recv() => {}
+                _ = signal::ctrl_c() => {}
+            }
+            #[cfg(not(unix))]
+            let _ = signal::ctrl_c().await;
+        })
+        .await?;
+    Ok(())
 }

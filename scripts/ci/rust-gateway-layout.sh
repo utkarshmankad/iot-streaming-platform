@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 export IOT_RUST_GATEWAY_TAG=${IOT_RUST_GATEWAY_TAG:-dev}
+export IOT_RUST_GATEWAY_PLATFORM=linux/arm64
 export IOT_LAYOUT_PROXY_IMAGE=${IOT_LAYOUT_PROXY_IMAGE:-iot-platform-frontend:test}
 image=iot-platform-rust-gateway:$IOT_RUST_GATEWAY_TAG
 [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" == linux/arm64 ]]
@@ -37,8 +38,19 @@ trap cleanup EXIT
 bash scripts/private-link-init.sh "$IOT_PRIVATE_LINK_STATE" "$IOT_EDGE_STORAGE"
 printf 'IOT_STACK_DB_PASSWORD=%s\nIOT_STACK_MQTT_HEALTH_PASSWORD=%s\n' \
   "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" > "$fixture/stack.env"
+for tenant in A B; do
+  printf 'IOT_STACK_GATEWAY_%s_TOKEN=%s\nIOT_STACK_GATEWAY_%s_MQTT_PASSWORD=%s\n' \
+    "$tenant" "$(openssl rand -hex 24)" "$tenant" "$(openssl rand -hex 24)" >> "$fixture/stack.env"
+done
 mkdir -m 755 "$fixture/registry"
-printf 'user scaffold_health\ntopic read iot/scaffold/health\n' > "$fixture/registry/registry.acl"
+cat > "$fixture/registry/registry.acl" <<'ACL'
+user scaffold_health
+topic read iot/scaffold/health
+user gateway-a
+topic read iot/v1/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/+/+/telemetry
+user gateway-b
+topic read iot/v1/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/+/+/telemetry
+ACL
 cat > "$fixture/cloud-fixture.conf" <<'NGINX'
 server {
     listen 8080;
@@ -82,6 +94,14 @@ docker inspect "$gateway" | jq -e --arg image "$image" '
   and (.NetworkSettings.Networks | keys | map(split("_")[-1]) | sort) == ["edge-api", "sensors"]
 ' > /dev/null
 stack exec -T gateway busybox nc -z -w 3 mosquitto 1883
+connected=0
+for attempt in {1..10}; do
+  connected=$(stack exec -T gateway wget -qT 3 -O - http://127.0.0.1:8080/actuator/prometheus |
+    awk '/^iot_gateway_mqtt_connected\{/ && $NF == 1 {n++} END {print n+0}')
+  if [[ "$connected" == 2 ]]; then break; fi
+  sleep 1
+done
+[[ "$connected" == 2 ]]
 stack exec -T gateway wget -qT 5 -O - http://edge-listener:8081/internal/v1/registry |
   grep -Fx 'cloud fixture reached'
 if unauthorized=$(stack exec -T edge-uplink wget -ST 5 --no-check-certificate -O /dev/null \

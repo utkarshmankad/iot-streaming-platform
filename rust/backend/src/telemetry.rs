@@ -244,14 +244,8 @@ fn validate(
     if receipt <= 0 || receipt > now + FUTURE_MS {
         return Err("invalid-gateway-receipt-time");
     }
-    let (min, max) = match registration.type_code.as_str() {
-        "temperature" => (-100.0, 100.0),
-        "humidity" | "oxygen" => (0.0, 100.0),
-        "pressure" => (0.0, 2000.0),
-        "pm25" => (0.0, 100_000.0),
-        "light" => (0.0, 1_000_000.0),
-        _ => return Err("Unsupported sensor type"),
-    };
+    let (min, max) =
+        iot_contracts::sensor_limits(&registration.type_code).ok_or("Unsupported sensor type")?;
     let len = entry.payload.len();
     if len > MAX_EVENT {
         return Err("payload-too-large");

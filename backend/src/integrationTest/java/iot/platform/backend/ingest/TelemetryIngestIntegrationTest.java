@@ -27,6 +27,7 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
@@ -36,6 +37,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.WebApplicationType;
@@ -65,6 +67,7 @@ class TelemetryIngestIntegrationTest {
         DockerImageName.parse("timescale/timescaledb:2.27.0-pg17")
             .asCompatibleSubstituteFor("postgres");
     try (var database = new PostgreSQLContainer(image)) {
+      database.withCommand("postgres", "-c", "log_error_verbosity=verbose");
       database.start();
       try (var owner =
               DriverManager.getConnection(
@@ -104,7 +107,7 @@ class TelemetryIngestIntegrationTest {
                   .toArray());
           verifyHttpEnvelope(http, endpoint, now);
           verifyTenantScope(database.getJdbcUrl());
-          verifyConcurrentClaims(http, endpoint, now, owner);
+          verifyConcurrentClaims(http, endpoint, now, owner, database);
           assertEquals(4, commits.count());
           verifyRollbackAndLostResponse(http, endpoint, now, owner);
           assertEquals(5, commits.count());
@@ -222,9 +225,9 @@ class TelemetryIngestIntegrationTest {
         var rows =
             sql.executeQuery(
                 """
-            SELECT tenant_id, value, observed_at, gateway_received_at, backend_received_at, payload_bytes
-            FROM telemetry.readings ORDER BY tenant_id
-            """)) {
+                SELECT tenant_id, value, observed_at, gateway_received_at, backend_received_at, payload_bytes
+                FROM telemetry.readings ORDER BY tenant_id
+                """)) {
       assertTrue(rows.next());
       assertEquals(TENANT_A, rows.getString("tenant_id"));
       assertEquals(20.1, rows.getDouble("value"));
@@ -252,7 +255,8 @@ class TelemetryIngestIntegrationTest {
               .getResults(0)
               .getReasonCode());
       sql.execute(
-          "UPDATE registry.sensor_schema_versions SET accepted=true,max_value=100 WHERE type_code='oxygen'");
+          "UPDATE registry.sensor_schema_versions SET accepted=true,max_value=100 WHERE"
+              + " type_code='oxygen'");
       sql.execute("UPDATE registry.devices SET status='disabled'");
       assertEquals(
           "unassigned-sensor",
@@ -377,9 +381,9 @@ class TelemetryIngestIntegrationTest {
       try (var badWrite =
           app.prepareStatement(
               """
-          INSERT INTO telemetry.event_receipts (tenant_id, sensor_id, event_id, fingerprint)
-          VALUES (?::uuid, ?::uuid, ?::uuid, ?)
-          """)) {
+              INSERT INTO telemetry.event_receipts (tenant_id, sensor_id, event_id, fingerprint)
+              VALUES (?::uuid, ?::uuid, ?::uuid, ?)
+              """)) {
         badWrite.setString(1, TENANT_B);
         badWrite.setString(2, SENSOR);
         badWrite.setString(3, new UUID(0, 999).toString());
@@ -392,7 +396,8 @@ class TelemetryIngestIntegrationTest {
   }
 
   private static void verifyConcurrentClaims(
-      HttpClient http, URI endpoint, long now, Connection owner) throws Exception {
+      HttpClient http, URI endpoint, long now, Connection owner, PostgreSQLContainer database)
+      throws Exception {
     var left = event(10, now, 20.5);
     var right = event(11, now, 21.5);
     var first = batch(reading("1", TENANT_A, left, now), reading("2", TENANT_A, right, now));
@@ -400,13 +405,76 @@ class TelemetryIngestIntegrationTest {
         batch(
             reading("7", TENANT_A, right, now),
             reading("8", TENANT_A, left.toBuilder().setValue(20.6).build(), now));
-    var a =
-        http.sendAsync(request(endpoint, TOKEN_A, first), HttpResponse.BodyHandlers.ofByteArray());
-    var b =
-        http.sendAsync(request(endpoint, TOKEN_A, second), HttpResponse.BodyHandlers.ofByteArray());
-    CompletableFuture.allOf(a, b).get(10, TimeUnit.SECONDS);
-    var results = new ArrayList<>(success(a.join()).getResultsList());
-    results.addAll(success(b.join()).getResultsList());
+    CompletableFuture<HttpResponse<byte[]>> a;
+    CompletableFuture<HttpResponse<byte[]>> b;
+    int receiptRelation;
+    try (var sql = owner.createStatement()) {
+      assertEquals(
+          1,
+          count(
+              sql,
+              """
+              SELECT count(*) FROM timescaledb_information.chunks
+              WHERE hypertable_schema='telemetry' AND hypertable_name='readings'
+              """));
+      receiptRelation = count(sql, "SELECT 'telemetry.event_receipts'::regclass::oid");
+      // Hold the first request's receipt transaction open until the second waits for its key.
+      sql.execute(
+          """
+          CREATE FUNCTION telemetry.fixture_wait_for_claim() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN
+            PERFORM pg_advisory_xact_lock(90411);
+            RETURN NEW;
+          END;
+          $$;
+          CREATE TRIGGER fixture_wait_for_claim AFTER INSERT ON telemetry.event_receipts
+          FOR EACH ROW WHEN (NEW.event_id = '00000000-0000-0000-0000-00000000000a')
+          EXECUTE FUNCTION telemetry.fixture_wait_for_claim();
+          SELECT pg_advisory_lock(90411);
+          """);
+      try {
+        a =
+            http.sendAsync(
+                request(endpoint, TOKEN_A, first), HttpResponse.BodyHandlers.ofByteArray());
+        awaitClaimLock(owner, "advisory");
+        b =
+            http.sendAsync(
+                request(endpoint, TOKEN_A, second), HttpResponse.BodyHandlers.ofByteArray());
+        awaitClaimLock(owner, "transactionid");
+      } finally {
+        sql.execute("SELECT pg_advisory_unlock(90411)");
+      }
+      CompletableFuture.allOf(a, b).get(10, TimeUnit.SECONDS);
+      sql.execute("DROP TRIGGER fixture_wait_for_claim ON telemetry.event_receipts");
+    }
+    var firstReply = a.join();
+    var secondReply = b.join();
+    if (firstReply.statusCode() == 503 || secondReply.statusCode() == 503) {
+      assertTrue(firstReply.statusCode() == 200 || secondReply.statusCode() == 200);
+      var lockReport =
+          database
+              .getLogs()
+              .lines()
+              .filter(
+                  line ->
+                      line.contains("40P01")
+                          || line.contains("Lock on relation ")
+                          || line.contains("Lock on transaction "))
+              .toList();
+      var diagnostic = String.join("\n", lockReport);
+      assertTrue(
+          Pattern.compile("40P01:\\s+deadlock detected").matcher(diagnostic).find(), diagnostic);
+      assertTrue(
+          diagnostic.contains("Lock on relation " + receiptRelation + " of database"), diagnostic);
+      assertTrue(diagnostic.contains("ShareLock on transaction "), diagnostic);
+      System.out.println(
+          "Concurrent first-chunk receipt evidence for relation "
+              + receiptRelation
+              + "\n"
+              + diagnostic);
+    }
+    var results = new ArrayList<>(retryClaim(http, endpoint, first, firstReply).getResultsList());
+    results.addAll(retryClaim(http, endpoint, second, secondReply).getResultsList());
     assertEquals(2, results.stream().filter(x -> x.getOutcome() == Outcome.COMMITTED).count());
     assertEquals(1, results.stream().filter(x -> x.getOutcome() == Outcome.DUPLICATE).count());
     assertEquals(
@@ -414,12 +482,47 @@ class TelemetryIngestIntegrationTest {
     assertCounts(owner, 4);
   }
 
+  private static void awaitClaimLock(Connection owner, String lockType) throws Exception {
+    try (var query =
+        owner.prepareStatement(
+            """
+            SELECT EXISTS (
+              SELECT 1 FROM pg_locks JOIN pg_stat_activity USING (pid)
+              WHERE usename = 'iot_app' AND locktype = ? AND NOT granted
+            )
+            """)) {
+      query.setString(1, lockType);
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+      while (System.nanoTime() < deadline) {
+        try (var rows = query.executeQuery()) {
+          assertTrue(rows.next());
+          if (rows.getBoolean(1)) {
+            return;
+          }
+        }
+        Thread.sleep(10);
+      }
+    }
+    fail("Expected the ingest transaction to wait for a " + lockType + " lock");
+  }
+
+  private static TelemetryBatchResponse retryClaim(
+      HttpClient http, URI endpoint, TelemetryBatch original, HttpResponse<byte[]> reply)
+      throws Exception {
+    if (reply.statusCode() == 503) {
+      assertEquals("1", reply.headers().firstValue("Retry-After").orElseThrow());
+      return submit(http, endpoint, TOKEN_A, original);
+    }
+    return success(reply);
+  }
+
   private static void verifyRollbackAndLostResponse(
       HttpClient http, URI endpoint, long now, Connection owner) throws Exception {
     var body = batch(reading("1", TENANT_A, event(20, now, 42), now));
     try (var sql = owner.createStatement()) {
       sql.execute(
-          "ALTER TABLE telemetry.readings ADD CONSTRAINT fixture_failure CHECK (value <> 42) NOT VALID");
+          "ALTER TABLE telemetry.readings ADD CONSTRAINT fixture_failure CHECK (value <> 42) NOT"
+              + " VALID");
       var failed =
           http.send(request(endpoint, TOKEN_A, body), HttpResponse.BodyHandlers.discarding());
       assertEquals(503, failed.statusCode());
@@ -461,18 +564,18 @@ class TelemetryIngestIntegrationTest {
           count(
               statement,
               """
-          SELECT count(*) FROM timescaledb_information.dimensions
-          WHERE hypertable_schema='telemetry' AND hypertable_name='readings'
-            AND column_name='observed_at' AND time_interval=interval '1 day'
-          """));
+              SELECT count(*) FROM timescaledb_information.dimensions
+              WHERE hypertable_schema='telemetry' AND hypertable_name='readings'
+                AND column_name='observed_at' AND time_interval=interval '1 day'
+              """));
       assertEquals(
           2,
           count(
               statement,
               """
-          SELECT count(*) FROM timescaledb_information.chunks
-          WHERE hypertable_schema='telemetry' AND hypertable_name='readings'
-          """));
+              SELECT count(*) FROM timescaledb_information.chunks
+              WHERE hypertable_schema='telemetry' AND hypertable_name='readings'
+              """));
     }
   }
 
@@ -487,7 +590,7 @@ class TelemetryIngestIntegrationTest {
     }
   }
 
-  private static int count(java.sql.Statement statement, String query) throws SQLException {
+  private static int count(Statement statement, String query) throws SQLException {
     try (var rows = statement.executeQuery(query)) {
       assertTrue(rows.next());
       return rows.getInt(1);

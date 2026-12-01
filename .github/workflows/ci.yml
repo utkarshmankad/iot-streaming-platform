@@ -460,7 +460,11 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rust-registry-parity
-          path: build/ci/rust-registry.json
+          path: |
+            build/ci/rust-registry.json
+            build/ci/rust-browser.json
+            build/ci/rust-browser-hold.json
+            build/ci/rust-browser-live.json
           retention-days: 14
 
   ci-gate:

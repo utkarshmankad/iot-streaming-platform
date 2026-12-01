@@ -8,15 +8,20 @@ import threading
 
 STATE = Path("/tmp/iot-upload-fault")
 TELEMETRY = "/internal/v1/telemetry/batches"
+PROTOBUF = "application/x-protobuf"
 LIMIT = 1_100_000
 LOCK = threading.Lock()
 
 
 class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.forward(b"")
-
     def do_POST(self):
+        if self.path != TELEMETRY:
+            self.send_error(404)
+            return
+        authorization = self.headers.get("Authorization", "")
+        if not authorization.startswith("Bearer "):
+            self.send_error(401)
+            return
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
@@ -26,25 +31,23 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(413)
             return
         body = self.rfile.read(length)
-        if self.path != TELEMETRY or not (STATE / "armed").exists():
-            self.forward(body)
+        if not (STATE / "armed").exists():
+            self.forward(body, authorization)
             return
         # Use the generated test credential only to distinguish streams in memory.
-        stream = sha256(self.headers.get("Authorization", "").encode()).hexdigest()
+        stream = sha256(authorization.encode()).hexdigest()
         with LOCK:
             marker = STATE / f"lost-{stream}"
             if marker.exists():
                 self.send_error(503)
                 return
-            self.forward(body, drop=marker)
+            self.forward(body, authorization, drop=marker)
 
-    def forward(self, body, drop=None):
-        headers = {name: self.headers[name] for name in
-                   ("Authorization", "Content-Type", "Accept", "If-None-Match")
-                   if name in self.headers}
+    def forward(self, body, authorization, drop=None):
+        headers = {"Authorization": authorization, "Content-Type": PROTOBUF, "Accept": PROTOBUF}
         conn = HTTPConnection("backend", 8080, timeout=3)
         try:
-            conn.request(self.command, self.path, body, headers)
+            conn.request("POST", TELEMETRY, body, headers)
             response = conn.getresponse()
             status, payload = response.status, response.read(LIMIT + 1)
             if len(payload) > LIMIT:
@@ -55,9 +58,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 return
             self.send_response(status)
-            for name in ("Content-Type", "ETag"):
-                if value := response.getheader(name):
-                    self.send_header(name, value)
+            self.send_header("Content-Type", PROTOBUF)
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)

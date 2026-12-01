@@ -105,9 +105,20 @@ def boot_gateway(rust):
 def run_response_loss_handoffs():
     cloud = STATE / "cloud-upload-fault.conf"
     config = (ROOT / "config/nginx/cloud-uplink.conf").read_text()
-    backend = "set $backend http://backend:8080;"
-    require(config.count(backend) == 1, "Expected one cloud upstream in the test configuration")
-    cloud.write_text(config.replace(backend, "set $backend http://upload-fault:8080;"))
+    fallback = "    location / {"
+    require(config.count(fallback) == 1, "Expected one fallback in the cloud test configuration")
+    fault_route = """    location = /internal/v1/telemetry/batches {
+        resolver 127.0.0.11 valid=5s ipv6=off;
+        resolver_timeout 2s;
+        set $upload_fixture http://upload-fault:8080;
+        proxy_pass $upload_fixture;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 4s;
+        proxy_next_upstream off;
+    }
+
+"""
+    cloud.write_text(config.replace(fallback, fault_route + fallback))
     fault_script = ROOT / "scripts/ci/upload-response-fault.py"
     overlay = STATE / "upload-fault.json"
     overlay.write_text(json.dumps({"services": {

@@ -3,6 +3,18 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 export PYTHONDONTWRITEBYTECODE=1
 
+fixture_only=false
+if [[ "${1:-}" == "--fixture-only" ]]; then
+  fixture_only=true
+  shift
+fi
+if (( $# )); then
+  printf '%s\n' 'Usage: scripts/ci/recovery.sh [--fixture-only]' >&2
+  exit 2
+fi
+keep_fixture=false
+restore_started=false
+
 label=label=com.docker.compose.project=iot-platform-ci
 if [[ -f .env.backup-test || -n "$(docker ps -aq --filter "$label")$(docker volume ls -q --filter "$label")" ]]; then
   printf '%s\n' 'Point-in-time drill needs a fresh, unconfigured test project.' >&2
@@ -33,12 +45,15 @@ restored_db() {
   restore_stack exec -T timescaledb psql -XqAt -U iot -d iot -v ON_ERROR_STOP=1 -c "$1"
 }
 cleanup() {
-  if [[ -n "${backup_id:-}" && -n "${system_id:-}" ]]; then
+  if [[ "$restore_started" == true ]]; then
     restore_stack logs --no-color > build/ci/recovery-compose.log 2>&1 || true
     restore_stack down --volumes || true
   fi
   ./scripts/stack.sh test reset || true
   rm -f .env.backup-test
+  if [[ "$keep_fixture" == true ]]; then
+    return
+  fi
   if [[ -d "$target/wal" ]]; then
     # The PostgreSQL UID owns the archive subdirectories on Linux.
     docker run --rm --pull never --network none --user 0:0 --entrypoint /bin/sh \
@@ -73,12 +88,45 @@ source_db "INSERT INTO registry.commands (tenant_id,command_id,sensor_id,device_
   FROM registry.sensors s JOIN registry.devices d USING(tenant_id,device_id)
   JOIN registry.operator_memberships m USING(tenant_id)
   ORDER BY s.tenant_id,s.sensor_id LIMIT 1"
-sleep 4
+both_queues_populated=false
+for attempt in {1..20}; do
+  if docker compose --env-file .env.test --profile test -p iot-platform-ci exec -T gateway \
+      wget -qO- http://127.0.0.1:8080/actuator/prometheus |
+      awk '/^iot_gateway_spool_events\{tenant="/ && $NF > 0 { n++ } END { exit n != 2 }'; then
+    both_queues_populated=true
+    break
+  fi
+  sleep 1
+done
+if [[ "$both_queues_populated" == false ]]; then
+  printf '%s\n' 'Both test tenants must have queued gateway readings for the migration fixture.' >&2
+  exit 1
+fi
 backup_id=$(python3 scripts/recovery.py test take | tail -1)
 [[ -n "$backup_id" ]]
 system_id=$(jq -er .database.system_id "$target/$backup_id/manifest.json")
-jq -e '.queued.gateway | any(.[]; . > 0)' "$target/$backup_id/manifest.json" >/dev/null
+manifest="$target/$backup_id/manifest.json"
+jq -e '.queued.gateway | length == 2 and all(.[]; . > 0)' "$manifest" >/dev/null
 python3 scripts/recovery.py test verify "$backup_id" >/dev/null
+
+# Publish only counts and integrity metadata from this disposable Java source.
+committed=$(source_db "SELECT json_object_agg(tenant_id, n)
+  FROM (SELECT tenant_id, count(*) AS n FROM telemetry.readings GROUP BY tenant_id) AS counts")
+jq --argjson committed "$committed" '{
+  java_revision: .repository_revision,
+  database_version: .database,
+  committed_per_tenant: $committed,
+  gateway_queued_per_tenant: .queued.gateway,
+  files: (.files | with_entries(select(.key == "database.tar.gz" or .key == "gateway.sqlite"))),
+  verified_utc
+}' "$manifest" > build/ci/migration-fixtures.json
+
+# Keep the full verified bundle only when explicitly requested for a local drill.
+if [[ "$fixture_only" == true ]]; then
+  keep_fixture=true
+  printf 'Verified Java fixture: %s/%s\n' "$target" "$backup_id"
+  exit 0
+fi
 
 source_db "INSERT INTO public.recovery_fixture VALUES ('wanted')"
 recovery_time=$(source_db "SELECT clock_timestamp()")
@@ -91,6 +139,7 @@ for attempt in {1..45}; do
   sleep 1
 done
 [[ -f "$target/wal/$system_id/$segment.gz" ]]
+restore_started=true
 report=$(python3 scripts/recovery.py test restore "$backup_id" "$restore_name" \
   --target-time "$recovery_time" --port "$restore_port" | tail -1)
 [[ "$(restored_db "SELECT string_agg(sample,',' ORDER BY sample) FROM public.recovery_fixture")" == 'base,wanted' ]]

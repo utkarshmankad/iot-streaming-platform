@@ -1,0 +1,28 @@
+name: iot-platform-rust-dev
+
+x-readiness: &readiness
+  test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:8080/actuator/health/readiness]
+  interval: 3s
+  timeout: 2s
+  retries: 10
+
+services:
+  backend:
+    image: iot-platform-rust-backend:dev
+    build:
+      context: .
+      target: rust-backend
+    networks: [scaffold]
+    healthcheck: *readiness
+
+  gateway:
+    image: iot-platform-rust-gateway:dev
+    build:
+      context: .
+      target: rust-gateway
+    networks: [scaffold]
+    healthcheck: *readiness
+
+networks:
+  scaffold:
+    internal: true

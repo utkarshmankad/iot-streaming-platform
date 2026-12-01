@@ -5,13 +5,15 @@ export PYTHONDONTWRITEBYTECODE=1
 
 fixture_only=false
 restore_backend=java
+restore_gateway=java
 case "${1:-}" in
   "") ;;
   --fixture-only) fixture_only=true; shift ;;
   --verify-rust) restore_backend=rust; shift ;;
+  --verify-rust-stack) restore_backend=rust; restore_gateway=rust; shift ;;
 esac
 if (( $# )); then
-  printf '%s\n' 'Usage: scripts/ci/recovery.sh [--fixture-only|--verify-rust]' >&2
+  printf '%s\n' 'Usage: scripts/ci/recovery.sh [--fixture-only|--verify-rust|--verify-rust-stack]' >&2
   exit 2
 fi
 keep_fixture=false
@@ -29,6 +31,9 @@ restore_name="ci-$stamp"
 project="iot-restore-$restore_name"
 restore_port=18084
 export IOT_STACK_IMAGE_TAG=test
+if [[ "$restore_gateway" == rust ]]; then
+  export IOT_RUST_GATEWAY_TAG=dev IOT_RUST_GATEWAY_PLATFORM=linux/amd64
+fi
 
 source_db() {
   docker compose --env-file .env.test --profile test -p iot-platform-ci exec -T timescaledb \
@@ -39,7 +44,9 @@ archive_move() {
     mv "/archive/$system_id/$1" "/archive/$system_id/$2"
 }
 restore_stack() {
-  local overlays=(-f compose.yaml -f compose.recovery.yaml)
+  local overlays=(-f compose.yaml)
+  if [[ "$restore_gateway" == rust ]]; then overlays+=(-f compose.rust-gateway.yaml); fi
+  overlays+=(-f compose.recovery.yaml)
   if [[ "$restore_backend" == rust ]]; then overlays+=(-f compose.rust-backend.yaml); fi
   IOT_HTTP_PORT=$restore_port IOT_RESTORE_WAL="$target/wal/$system_id" \
     docker compose --env-file "$target/$backup_id/stack.env" --profile test -p "$project" \
@@ -70,6 +77,21 @@ trap cleanup EXIT
 python3 scripts/recovery.py test configure "$target"
 ./scripts/stack.sh test up-built
 
+source_filter=""
+if [[ "$restore_gateway" == rust ]]; then
+  cat > "$target/source-gateway.yaml" <<'YAML'
+services:
+  gateway:
+    command: !reset null
+YAML
+  docker compose --env-file .env.test --profile test -p iot-platform-ci \
+    -f compose.yaml -f compose.rust-backend.yaml -f compose.rust-gateway.yaml \
+    -f "$target/source-gateway.yaml" up -d --no-deps --no-build --pull never \
+    --force-recreate --wait --wait-timeout 90 backend gateway frontend
+  source_cutoff=$(source_db 'SELECT clock_timestamp()')
+  source_filter="WHERE backend_received_at > '$source_cutoff'"
+fi
+
 wait_for() {
   local query=$1 expected=$2 attempt
   for attempt in {1..30}; do
@@ -80,7 +102,7 @@ wait_for() {
   return 1
 }
 
-wait_for 'SELECT count(DISTINCT tenant_id) FROM telemetry.readings' 2
+wait_for "SELECT count(DISTINCT tenant_id) FROM telemetry.readings $source_filter" 2
 source_db "CREATE TABLE public.recovery_fixture (sample text PRIMARY KEY);
   INSERT INTO public.recovery_fixture VALUES ('base')"
 # Cache the registry through ordinary ingest before creating the delivery partition.
@@ -113,17 +135,19 @@ manifest="$target/$backup_id/manifest.json"
 jq -e '.queued.gateway | length == 2 and all(.[]; . > 0)' "$manifest" >/dev/null
 python3 scripts/recovery.py test verify "$backup_id" >/dev/null
 
-# Publish only counts and integrity metadata from this disposable Java source.
-committed=$(source_db "SELECT json_object_agg(tenant_id, n)
-  FROM (SELECT tenant_id, count(*) AS n FROM telemetry.readings GROUP BY tenant_id) AS counts")
-jq --argjson committed "$committed" '{
-  java_revision: .repository_revision,
-  database_version: .database,
-  committed_per_tenant: $committed,
-  gateway_queued_per_tenant: .queued.gateway,
-  files: (.files | with_entries(select(.key == "database.tar.gz" or .key == "gateway.sqlite"))),
-  verified_utc
-}' "$manifest" > build/ci/migration-fixtures.json
+# Capture the baseline fixture metadata when the source uses Java.
+if [[ "$restore_gateway" == java ]]; then
+  committed=$(source_db "SELECT json_object_agg(tenant_id, n)
+    FROM (SELECT tenant_id, count(*) AS n FROM telemetry.readings GROUP BY tenant_id) AS counts")
+  jq --argjson committed "$committed" '{
+    java_revision: .repository_revision,
+    database_version: .database,
+    committed_per_tenant: $committed,
+    gateway_queued_per_tenant: .queued.gateway,
+    files: (.files | with_entries(select(.key == "database.tar.gz" or .key == "gateway.sqlite"))),
+    verified_utc
+  }' "$manifest" > build/ci/migration-fixtures.json
+fi
 
 # Keep the full verified bundle only when explicitly requested for a local drill.
 if [[ "$fixture_only" == true ]]; then
@@ -145,7 +169,8 @@ done
 [[ -f "$target/wal/$system_id/$segment.gz" ]]
 restore_started=true
 report=$(python3 scripts/recovery.py test restore "$backup_id" "$restore_name" \
-  --target-time "$recovery_time" --port "$restore_port" --backend "$restore_backend" | tail -1)
+  --target-time "$recovery_time" --port "$restore_port" --backend "$restore_backend" \
+  --gateway "$restore_gateway" | tail -1)
 [[ "$(restored_db "SELECT string_agg(sample,',' ORDER BY sample) FROM public.recovery_fixture")" == 'base,wanted' ]]
 [[ "$(restored_db "SELECT status FROM registry.commands WHERE command_id='00000000-0000-4000-8000-000000000044'")" == "superseded" ]]
 [[ "$(restored_db "SELECT version_floor>77 FROM registry.restore_generations")" == "t" ]]
@@ -163,12 +188,19 @@ python3 scripts/ci/recovery_browser.py .env.test "$restore_port" resumed
 if [[ "$restore_backend" == rust ]]; then
   [[ "$(docker inspect --format '{{.Image}}' "$(restore_stack ps -q backend)")" == "$rust_image" ]]
 fi
+if [[ "$restore_gateway" == rust ]]; then
+  rust_gateway_image=$(docker image inspect --format '{{.Id}}' iot-platform-rust-gateway:dev)
+  [[ "$(docker inspect --format '{{.Image}}' "$(restore_stack ps -q gateway)")" == "$rust_gateway_image" ]]
+fi
 incident_at=$(source_db "SELECT clock_timestamp()")
 python3 scripts/recovery.py test measure-rpo "$restore_name" --incident-at "$incident_at"
 jq -e '.hold == false and .seconds_to_queryable > 0 and .seconds_to_confirm_backlog >= 0
   and (.tenant_inventory | length == 2)
   and (.queues_after_replay | length > 0 and all(.[]; .unconfirmed == 0))' "$report" >/dev/null
-if [[ "$restore_backend" == rust ]]; then
+if [[ "$restore_gateway" == rust ]]; then
+  jq -e '.backend == "rust" and .gateway == "rust"' "$report" >/dev/null
+  jq '. + {source_backend: "rust", source_gateway: "rust"}' "$report" > build/ci/rust-stack-recovery.json
+elif [[ "$restore_backend" == rust ]]; then
   jq -e '.backend == "rust" and (.queues_after_replay | all(.[]; .unconfirmed == 0))' "$report" >/dev/null
   cp "$report" build/ci/rust-recovery.json
 else

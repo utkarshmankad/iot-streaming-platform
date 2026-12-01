@@ -272,11 +272,16 @@ def project_name(name):
     return "iot-restore-" + name
 
 
-def restore_stack(profile, project, folder, archive, port, *, hold=True, backend="java"):
+def restore_stack(profile, project, folder, archive, port, *, hold=True, backend="java", gateway="java"):
     env = dict(os.environ, IOT_STACK_IMAGE_TAG=profile, IOT_RESTORE_WAL=str(archive),
                IOT_CONTROL_RESTORE_HOLD=str(hold).lower(), IOT_HTTP_PORT=str(port))
     command = ["docker", "compose", "--env-file", str(folder / "stack.env"), "-p", project, "--profile",
-               profile, "-f", "compose.yaml", "-f", "compose.recovery.yaml"]
+               profile, "-f", "compose.yaml"]
+    if gateway == "rust":
+        command.extend(["-f", "compose.rust-gateway.yaml"])
+    elif gateway != "java":
+        raise RecoveryError("Unrecognized restore gateway.")
+    command.extend(["-f", "compose.recovery.yaml"])
     if backend == "rust":
         command.extend(["-f", "compose.rust-backend.yaml"])
     elif backend != "java":
@@ -475,7 +480,7 @@ def write_report(report_path, report):
     atomic(report_path, json.dumps(report, indent=2, sort_keys=True) + "\n")
 
 
-def restore(profile, backup_id, name, target_time, port, backend="java"):
+def restore(profile, backup_id, name, target_time, port, backend="java", gateway="java"):
     target, _ = backup_target(profile)
     folder, manifest, archive = verify(target, backup_id)
     if manifest["source_profile"] != profile:
@@ -493,7 +498,7 @@ def restore(profile, backup_id, name, target_time, port, backend="java"):
             raise RecoveryError("The named checkpoint does not match the backup.")
         target_setting = f"recovery_target_name = '{checkpoint}'"
     project = project_name(name)
-    stack, env = restore_stack(profile, project, folder, archive, port, backend=backend)
+    stack, env = restore_stack(profile, project, folder, archive, port, backend=backend, gateway=gateway)
     pinned = [item for item in output([*stack, "config", "--images"], env=env).splitlines()
               if item.startswith("timescale/timescaledb:")]
     if not pinned or set(pinned) != {manifest["database_image"]}:
@@ -533,7 +538,7 @@ def restore(profile, backup_id, name, target_time, port, backend="java"):
          "backend", "frontend"], env=env, timeout=150)
     report = {
         "backup": backup_id, "source_profile": profile, "project": project, "port": port,
-        "target": target_time or manifest["checkpoint"], "hold": True, "backend": backend,
+        "target": target_time or manifest["checkpoint"], "hold": True, "backend": backend, "gateway": gateway,
         "generation": generation, "database": database, "tenant_inventory": inventory,
         "snapshot_queued": manifest["queued"], "queue_snapshot_utc": manifest["queue_snapshot_utc"],
         "restored_utc": now().isoformat(), "seconds_to_queryable": round(time.monotonic()-started, 3),
@@ -552,7 +557,8 @@ def resume(profile, name, drain_seconds):
     target, _ = backup_target(profile)
     folder, manifest, archive = verify(target, report["backup"])
     stack, env = restore_stack(profile, project, folder, archive, report["port"],
-                               hold=False, backend=report.get("backend", "java"))
+                               hold=False, backend=report.get("backend", "java"),
+                               gateway=report.get("gateway", "java"))
     generation = str(uuid.UUID(report["generation"]))
     if psql(stack, env, f"SELECT EXISTS(SELECT 1 FROM registry.restore_generations WHERE generation_id='{generation}')") != "t":
         raise RecoveryError("The running database has not recorded this control generation.")
@@ -635,6 +641,7 @@ def main():
     recover.add_argument("--target-time")
     recover.add_argument("--port", type=int, default=18082)
     recover.add_argument("--backend", choices=("java", "rust"), default="java")
+    recover.add_argument("--gateway", choices=("java", "rust"), default="java")
     replay = actions.add_parser("resume")
     replay.add_argument("name")
     replay.add_argument("--drain-seconds", type=int, default=120)
@@ -666,7 +673,7 @@ def main():
     elif args.action == "restore":
         if not 1024 <= args.port <= 65535 or args.port in (8080, 18080):
             parser.error("Use a distinct, unprivileged restore port.")
-        restore(args.profile, args.backup, args.name, args.target_time, args.port, args.backend)
+        restore(args.profile, args.backup, args.name, args.target_time, args.port, args.backend, args.gateway)
     elif args.action == "resume":
         if not 0 <= args.drain_seconds <= 259200:
             parser.error("Use a drain window between zero and three days.")

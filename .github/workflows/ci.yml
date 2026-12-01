@@ -484,6 +484,10 @@ jobs:
         run: bash scripts/ci/recovery.sh --verify-rust
       - name: Verify Rust controls, outage replay, and spool handoffs
         run: python3 scripts/ci/private-link.py --rust-gateway --spool-handoff
+      - name: Verify Rust replay after a full scratch filesystem
+        run: python3 scripts/ci/migration-storage.py
+      - name: Back up and restore the complete Rust stack
+        run: bash scripts/ci/recovery.sh --verify-rust-stack
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -497,6 +501,9 @@ jobs:
             build/ci/rust-recovery.json
             build/ci/rust-gateway-private-link.json
             build/ci/rust-gateway-private-link.log
+            build/ci/rust-storage-fault.json
+            build/ci/rust-storage-fault.log
+            build/ci/rust-stack-recovery.json
           retention-days: 14
 
   migration-matrix:

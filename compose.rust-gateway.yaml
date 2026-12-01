@@ -1,7 +1,7 @@
 services:
   gateway:
     image: iot-platform-rust-gateway:${IOT_RUST_GATEWAY_TAG:-private-link}
-    platform: linux/arm64
+    platform: ${IOT_RUST_GATEWAY_PLATFORM:-linux/arm64}
     build: !override
       context: .
       target: rust-gateway

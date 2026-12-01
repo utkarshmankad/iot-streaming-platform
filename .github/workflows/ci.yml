@@ -488,6 +488,12 @@ jobs:
         run: python3 scripts/ci/migration-storage.py
       - name: Back up and restore the complete Rust stack
         run: bash scripts/ci/recovery.sh --verify-rust-stack
+      - name: Rehearse the resumable Rust outage and replay runner
+        timeout-minutes: 8
+        run: |
+          docker tag iot-platform-rust-backend:dev iot-platform-rust-backend:test
+          docker tag iot-platform-rust-gateway:dev iot-platform-rust-gateway:test
+          python3 -B scripts/ci/migration-outage-rehearsal.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -504,6 +510,7 @@ jobs:
             build/ci/rust-storage-fault.json
             build/ci/rust-storage-fault.log
             build/ci/rust-stack-recovery.json
+            build/ci/rust-outage-rehearsal.*
           retention-days: 14
 
   migration-matrix:

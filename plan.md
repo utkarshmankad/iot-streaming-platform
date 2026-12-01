@@ -6,6 +6,8 @@ Repository baseline: `architecture.md` is recorded in local commit `af3a48d`. Th
 
 ## How to work through the plan
 
+M5 uses the integration branch described in its milestone. The following workflow applies to tasks targeting `main`.
+
 Each checklist item is a short-lived branch and pull request from current `main`, named `<type>/<task-id>-<description>`. Use a Conventional Commit title and include the relevant spec IDs, verification evidence and any known limits. Split items that cannot land independently into smaller task IDs. Keep the task unchecked in its implementation PR. After GitHub confirms that PR merged into `main`, open a docs-only PR to check off the task and link the implementation PR in the Change history. The completion PR uses the same required CI and squash-merge rules. Keep unfinished feature paths behind configuration until they can pass a full smoke test.
 
 Use a separate checkout for implementation. The hourly runner fetches and fast-forwards the laptop checkout of `main` at the start of each run and after a confirmed merge. It verifies that the local commit and tracked tree match `origin/main`. If local changes, a different branch or divergent commits prevent a safe fast-forward, report the blocker and preserve the checkout.
@@ -57,6 +59,40 @@ Use a separate checkout for implementation. The hourly runner fetches and fast-f
 - [ ] **M4.4 · Reconcile and publish the local run report.** Drain queues, reconcile identities and losses per tenant, verify restore evidence, and export CSV and Markdown covering volume, storage growth, performance, downtime, alarms and limits. Link each acceptance criterion to its evidence in the report. *(AC-01–12)*
 
 **Exit gate.** The report records pass/fail and supporting evidence for every acceptance criterion. Performance and recovery targets are confirmed by observations from the actual laptop deployment.
+
+## M5 · Migrate the cloud backend and ARM64 gateway to Rust
+
+Build and test M5.1–M5.4 on `work/rust-migration` while the Java soak and M4.4 proceed. Open M5 task PRs against that branch and run the existing CI gate. Use an isolated Compose project for development and CI for load tests during the soak. Start release validation and cutover only after M4.4 publishes the Java baseline.
+
+### M5.1 · Scaffold Rust and establish compatibility
+
+- [ ] **M5.1.1.** Set up the Cargo workspace, Rust Docker build targets, isolated Compose project, and Rust checks in the existing CI gate.
+- [ ] **M5.1.2.** Generate Rust types from the existing Protobuf contracts and reuse the browser OpenAPI contract.
+- [ ] **M5.1.3.** Capture Java behavior and prepare populated TimescaleDB and SQLite fixtures for migration and rollback tests.
+
+### M5.2 · Replace the cloud backend
+
+- [ ] **M5.2.1.** Port registry provisioning, gateway authentication, telemetry ingestion, and heartbeats. Preserve schema validation, idempotency, and per-tenant authorization.
+- [ ] **M5.2.2.** Port dashboard sessions, trends, sensor controls, and command expiry. Preserve the existing TimescaleDB schema and migration history.
+- [ ] **M5.2.3.** Verify the Java gateway and React dashboard against the Rust backend, including alerts and restore behavior.
+
+### M5.3 · Replace the ARM64 gateway
+
+- [ ] **M5.3.1.** Build the Linux ARM64 image and run it on the Mac with the four-CPU limit, Mosquitto, the private link, and a separate mount representing the SD card.
+- [ ] **M5.3.2.** Port MQTT validation, the registry cache, durable SQLite buffering, fair replay, and command acknowledgments. Send the application-level acceptance receipt only after the reading is durably queued.
+- [ ] **M5.3.3.** Verify that Rust and Java can each resume from the same populated spool, including after a restart or lost upload response.
+
+### M5.4 · Prove compatibility and recovery
+
+- [ ] **M5.4.1.** Test all four Java/Rust backend and gateway combinations. Verify tenant isolation, trend accuracy, and sensor controls.
+- [ ] **M5.4.2.** Repeat the 24-active-hour outage and replay drill, storage and restart faults, and backup and restore. Reconcile both tenants’ event IDs.
+- [ ] **M5.4.3.** Benchmark each replacement independently under the same load and durability settings. Record image size, RAM, CPU per reading, p95/p99 latency, and backlog drain time.
+
+### M5.5 · Validate and cut over after M4.4
+
+- [ ] **M5.5.1.** Compare the release candidate with the completed Java report. Require zero unexplained event loss or duplicate committed rows, trend p95 ≤ **500 ms**, ingest p95 ≤ **3 s**, and replay throughput ≥ **4×** steady load.
+- [ ] **M5.5.2.** Rehearse both switches and rollbacks with verified backups. Cut over the local backend first using the existing TimescaleDB, then switch the gateway with its existing spool. If rollback is needed, restart Java against the current data so writes accepted by Rust are preserved.
+- [ ] **M5.5.3.** Run a separate Rust soak, publish the comparison, and merge through protected `main`. Before production field rollout, validate restart, power loss, and SD-card behavior on one real ARM64 gateway.
 
 ## Acceptance evidence map
 
@@ -152,3 +188,4 @@ Record changes to milestone sequence, tasks or exit gates here in the same pull 
 | FU-03 and FU-04 scope · 2026-11-28 | This revision | Approved local simulation of the field/cloud topology and surviving devices. Chose the encrypted private link over the internet for production and its Docker simulation for both follow-ups. |
 | FU-03 private-link simulation | [PR #76](https://github.com/utkarshmankad/iot-streaming-platform/pull/76) | Verified native ARM64 Docker, mutually authenticated TLS, route allowlisting and mount preflight. Recreated the gateway during a simulated WAN cut and confirmed replay of 48 sampled durable identities across both tenants. (FU-03) |
 | FU-04 surviving field recovery | [PR #78](https://github.com/utkarshmankad/iot-streaming-platform/pull/78) | Restored a verified cloud database backup while the simulated field stayed running. Confirmed the surviving pause at version 2, a held recovery floor of 3, and a fresh enable at version 4. A stale command had no effect and a delayed acknowledgment left the old command Expired. (FU-04) |
+| M5 Rust migration · 2026-12-01 | This revision | Approved parallel development of the Rust cloud backend and ARM64 gateway on an integration branch during M4.3 and M4.4. Release validation and local cutover follow the completed Java baseline. (M5.1–M5.5) |

@@ -16,6 +16,12 @@ A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 SENSOR = "00000000-0000-4000-8000-000000000001"
 SECOND_SENSOR = "00000000-0000-4000-8000-000000000002"
+
+
+def read_credentials(path):
+    return dict(line.split("=", 1) for line in Path(path).read_text().splitlines() if "=" in line)
+
+
 def check(code, wanted):
     assert code == wanted, (code, wanted)
 
@@ -23,7 +29,7 @@ def check(code, wanted):
 class Browser:
     def __init__(self, port, credentials=".env.test"):
         self.port = port
-        self.env = dict(line.split("=", 1) for line in Path(credentials).read_text().splitlines() if "=" in line)
+        self.env = read_credentials(credentials)
         self.url = f"http://127.0.0.1:{port}/api/v1"
         self.cookies = CookieJar()
         self.opener = build_opener(HTTPCookieProcessor(self.cookies))
@@ -166,7 +172,7 @@ def trends(java, rust):
 
 
 def scoped(port, path, operator="a", payload=None):
-    token = ENV[f"IOT_STACK_GATEWAY_{operator.upper()}_TOKEN"]
+    token = read_credentials(".env.test")[f"IOT_STACK_GATEWAY_{operator.upper()}_TOKEN"]
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/x-protobuf"}
     if payload is not None:
         headers["Content-Type"] = "application/x-protobuf"

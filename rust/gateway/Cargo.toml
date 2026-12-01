@@ -16,5 +16,5 @@ rustix = { version = "1", features = ["fs"] }
 sha2 = "0.10"
 sqlx = { version = "0.9", default-features = false, features = ["derive", "runtime-tokio", "sqlite-bundled"] }
 tempfile = "3"
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["signal", "sync"] }
 uuid = "1"

@@ -128,6 +128,8 @@ Record validated work discovered during implementation with a stable ID, origina
 
 - [x] **FU-09 · Preserve the primary SQLite write error in the simulator outbox.** Origin FU-08 review. The outbox uses the same JDBC rollback and autocommit cleanup sequence. After FU-08, reproduce and fix error masking on a disposable simulator volume. Verify that the simulator reports the original write error and any cleanup error, recovers when space is freed, and preserves queued events and generation checkpoints. *(ING-02, OPS-04, AC-11)*
 
+- [ ] **FU-10 · Keep the Java report’s base images clear of current OpenSSL findings.** Origin [M5.3.1 PR #97](https://github.com/utkarshmankad/iot-streaming-platform/pull/97). The image scan detected the same OpenSSL finding in the Java, frontend, and alarm receiver runtimes. Before merging the M4.4 report, verify protected `main` CI on patched packages and advance the validated package fixes through its normal PR workflow if the finding remains. Preserve the live soak images and baseline evidence. *(CI-01, OPS-03)*
+
 ## Change history
 
 Record changes to milestone sequence, tasks or exit gates here in the same pull request as the edit. Add one entry per change request with its date or version, a short summary, and the affected IDs or sections when applicable. Use a PR or commit reference when available. When a request changes more than one document, record its effect in each affected file.

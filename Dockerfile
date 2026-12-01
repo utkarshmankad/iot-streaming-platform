@@ -27,6 +27,7 @@ FROM rust:1.100.1-alpine3.24@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316db
 WORKDIR /workspace
 RUN apk add --no-cache 'protoc>=31.1'
 COPY contracts/proto/ contracts/proto/
+COPY backend/src/main/resources/db/demo/ backend/src/main/resources/db/demo/
 COPY rust/ rust/
 WORKDIR /workspace/rust
 RUN cargo build --locked --release --workspace

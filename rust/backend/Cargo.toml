@@ -8,3 +8,11 @@ publish.workspace = true
 [dependencies]
 axum.workspace = true
 tokio.workspace = true
+iot-contracts = { path = "../contracts" }
+prost = "0.14.4"
+sha2 = "0.10"
+sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring-webpki", "uuid", "derive", "chrono"] }
+tempfile = "3"
+uuid = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+http-body-util = "0.1"

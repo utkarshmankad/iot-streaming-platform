@@ -38,7 +38,26 @@ for attempt in 1 2; do
 done
 
 mkdir -p build/ci
-python3 scripts/ci/rust-registry.py \
-  "$(stack port backend 8080 | tail -1 | cut -d: -f2)" \
-  "$(stack port backend-rust 8080 | tail -1 | cut -d: -f2)" \
-  > build/ci/rust-registry.json
+java_port=$(stack port backend 8080 | tail -1 | cut -d: -f2)
+rust_port=$(stack port backend-rust 8080 | tail -1 | cut -d: -f2)
+python3 scripts/ci/rust-registry.py "$java_port" "$rust_port" > build/ci/rust-registry.json
+python3 scripts/ci/rust-browser.py "$java_port" "$rust_port" > build/ci/rust-browser.json
+IOT_CONTROL_RESTORE_HOLD=true IOT_TRENDS_PER_TENANT_PER_MINUTE=1 stack up -d --no-deps --no-build --pull never --wait \
+  --wait-timeout 90 backend-rust
+rust_port=$(stack port backend-rust 8080 | tail -1 | cut -d: -f2)
+python3 scripts/ci/rust-browser.py --hold "$rust_port" > build/ci/rust-browser-hold.json
+
+# Only the disposable hosted project's backend changes. The Java gateway and simulator
+# keep their original volumes and return through the existing React/Nginx entry point.
+cat > "$fixture/rust-candidate.yaml" <<'YAML'
+services:
+  backend:
+    image: iot-platform-rust-backend:dev
+    build: !reset null
+YAML
+stack -f "$fixture/rust-candidate.yaml" up -d --no-deps --no-build --pull never --wait --wait-timeout 90 backend
+stack -f "$fixture/rust-candidate.yaml" up -d --no-deps --no-build --pull never --force-recreate \
+  --wait --wait-timeout 90 frontend
+stack up -d --no-deps --no-build --pull never --wait --wait-timeout 90 simulator gateway
+dashboard_port=$(stack port frontend 8080 | tail -1 | cut -d: -f2)
+python3 scripts/ci/rust-browser.py --live "$dashboard_port" > build/ci/rust-browser-live.json

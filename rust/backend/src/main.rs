@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod browser;
 mod database;
 mod heartbeat;
 mod provision;
@@ -38,6 +39,7 @@ async fn main() -> io::Result<()> {
             .route(registry::PATH, get(registry::get))
             .route(heartbeat::PATH, post(heartbeat::observe))
             .route(telemetry::PATH, post(telemetry::batch))
+            .merge(browser::routes(pool.clone())?)
             .with_state(pool)
     } else {
         Router::new().route("/actuator/health/readiness", get(readiness))

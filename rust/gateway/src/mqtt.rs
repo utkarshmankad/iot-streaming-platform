@@ -1,6 +1,7 @@
 use crate::{
     SharedSpool, canonical_uuid, now_ms,
     registry::{Assignment, Scope, Snapshot},
+    retry_delay_ms,
     spool::{Admission, Reading},
 };
 use iot_contracts::telemetry::{TelemetryEvent, TelemetryReceipt, telemetry_receipt::Outcome};
@@ -95,7 +96,8 @@ pub fn start(
                 }
                 Err(_) => {
                     scope.health.mqtt_connected.store(false, Relaxed);
-                    tokio::time::sleep(Duration::from_millis(retry_ms)).await;
+                    tokio::time::sleep(Duration::from_millis(retry_delay_ms(tenant, retry_ms)))
+                        .await;
                     retry_ms = (retry_ms * 2).min(30_000);
                 }
                 _ => {}

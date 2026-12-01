@@ -15,6 +15,7 @@ use std::{
     collections::BTreeMap,
     env,
     error::Error,
+    hash::{DefaultHasher, Hash, Hasher},
     io,
     path::PathBuf,
     sync::Arc,
@@ -142,6 +143,12 @@ async fn readiness() -> Json<BTreeMap<&'static str, &'static str>> {
 
 fn now_ms() -> i64 {
     millis(SystemTime::now())
+}
+
+fn retry_delay_ms(tenant: &str, backoff_ms: u64) -> u64 {
+    let mut hash = DefaultHasher::new();
+    (tenant, backoff_ms).hash(&mut hash);
+    backoff_ms + hash.finish() % 250
 }
 
 fn millis(time: SystemTime) -> i64 {

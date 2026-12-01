@@ -1,5 +1,5 @@
 use crate::{
-    Link, PROTOBUF, log_sqlite, now_ms, protobuf_reply, read_bounded,
+    Link, PROTOBUF, log_sqlite, now_ms, protobuf_reply, read_bounded, retry_delay_ms,
     spool::{Delivery, Queued},
 };
 use iot_contracts::telemetry::{
@@ -80,7 +80,7 @@ pub async fn run(link: Link) {
         if backoff_ms == 1_000 {
             eprintln!("Gateway batch delivery deferred for tenant {tenant}");
         }
-        next_attempt = now_ms().saturating_add(backoff_ms);
+        next_attempt = now_ms().saturating_add(retry_delay_ms(tenant, backoff_ms) as i64);
         backoff_ms = (backoff_ms * 2).min(30_000);
     }
 }

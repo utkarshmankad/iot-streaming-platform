@@ -2,6 +2,7 @@
 """Exercise the real outage state machine in a short isolated CI run."""
 
 import json
+from contextlib import contextmanager
 from pathlib import Path
 from runpy import run_path
 from secrets import token_hex
@@ -23,31 +24,21 @@ class Rehearsal(Drill):
     gateway_platform = "linux/amd64"
 
 
-def main():
+@contextmanager
+def isolated_rehearsal(report_path):
     with TemporaryDirectory(prefix="rust-outage-rehearsal-") as directory:
         folder = Path(directory) / "run"
         initialize(folder, token_hex(5), "test")
         runner = Rehearsal(folder, json.loads((folder / "status.json").read_text()))
         try:
-            runner.follow()
-            report = json.loads((folder / "report.json").read_text())
-            require(report["active_seconds"] >= runner.partition_seconds, "The rehearsal credited too little time")
-            require(report["no_dropped_or_rejected"], "The rehearsal dropped or rejected readings")
-            for tenant in tenants:
-                require(report["gateway_restart"]["queued_before"][tenant] > 0,
-                        f"No queued readings were present at the restart for {tenant}")
-                require(report["replayed_trends_15m"][tenant]["partition_observations"] > 0,
-                        f"No replayed readings were visible in the browser trend for {tenant}")
-            REPORT.parent.mkdir(parents=True, exist_ok=True)
-            report["scenario"] = "short hosted rehearsal"
-            REPORT.write_text(json.dumps(report, indent=2) + "\n")
+            yield runner
         finally:
-            REPORT.parent.mkdir(parents=True, exist_ok=True)
+            report_path.parent.mkdir(parents=True, exist_ok=True)
             if (folder / "timeline.ndjson").is_file():
-                copyfile(folder / "timeline.ndjson", REPORT.with_suffix(".ndjson"))
-            logs = runner.run("logs", "--no-color", "--tail", "100", "gateway", "backend", "cloud-uplink",
-                              check=False)
-            REPORT.with_suffix(".log").write_bytes(logs.stdout)
+                copyfile(folder / "timeline.ndjson", report_path.with_suffix(".ndjson"))
+            logs = runner.run("logs", "--no-color", "--tail", "100", "gateway", "backend",
+                              "cloud-uplink", "timescaledb", check=False)
+            report_path.with_suffix(".log").write_bytes(logs.stdout)
             runner.run("down", "--volumes", timeout=90)
             storage = folder / "private-link/storage"
             if (storage / "registry").is_dir():
@@ -58,6 +49,22 @@ def main():
                     "--entrypoint", "/bin/sh", "iot-platform-rust-gateway:test",
                     "-ec", "rm -rf -- /rehearsal-spool/registry",
                 ], check=True, timeout=30)
+
+
+def main():
+    REPORT.parent.mkdir(parents=True, exist_ok=True)
+    with isolated_rehearsal(REPORT) as runner:
+        runner.follow()
+        report = json.loads((runner.folder / "report.json").read_text())
+        require(report["active_seconds"] >= runner.partition_seconds, "The rehearsal credited too little time")
+        require(report["no_dropped_or_rejected"], "The rehearsal dropped or rejected readings")
+        for tenant in tenants:
+            require(report["gateway_restart"]["queued_before"][tenant] > 0,
+                    f"No queued readings were present at the restart for {tenant}")
+            require(report["replayed_trends_15m"][tenant]["partition_observations"] > 0,
+                    f"No replayed readings were visible in the browser trend for {tenant}")
+        report["scenario"] = "short hosted rehearsal"
+        REPORT.write_text(json.dumps(report, indent=2) + "\n")
 
 
 if __name__ == "__main__":

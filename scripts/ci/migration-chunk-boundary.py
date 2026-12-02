@@ -51,10 +51,11 @@ def duplicate_count(runner, tenant):
 def fixture_write(runner, tenant, event, observed, value, length, fingerprint):
     # The competing writer reserves the same receipt, then waits inside PostgreSQL for the
     # Rust gateway's transaction to block on it before reaching the new chunk's foreign key.
+    # The writer detects deadlocks later so the gateway observes the retryable response.
     runner.sql(f"""
         SET application_name = 'fu12-chunk-writer';
         BEGIN;
-        SET LOCAL deadlock_timeout = '4 seconds';
+        SET LOCAL deadlock_timeout = '4s';
         INSERT INTO telemetry.event_receipts (tenant_id,sensor_id,event_id,fingerprint)
         VALUES ('{tenant}','{SENSOR}','{event}',decode('{fingerprint}','hex'));
         DO $$

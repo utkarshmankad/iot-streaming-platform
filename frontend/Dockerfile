@@ -7,8 +7,9 @@ COPY frontend/src/ src/
 RUN npm run build
 
 FROM nginx:1.30.7-alpine3.24
-# Install the fix for CVE-2026-86144 in the inherited XML library.
-RUN apk add --no-cache 'libxml2>=2.13.9-r3'
+# Require patched packages in the inherited Alpine runtime.
+RUN apk add --no-cache 'libxml2>=2.13.9-r3' 'busybox>=1.37.0-r32' 'ssl_client>=1.37.0-r32' \
+    'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0'
 COPY config/nginx/frontend.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /workspace/dist/ /usr/share/nginx/html/
 EXPOSE 8080

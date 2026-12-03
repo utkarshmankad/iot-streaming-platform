@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the isolated field/cloud profile using the normal stack images."""
 
+import argparse
 import json
 import os
 import re
@@ -17,6 +18,8 @@ STORAGE = STATE / "storage"
 MARKER = STORAGE / ".iot-edge-storage"
 REPORT = ROOT / "build/ci/private-link.json"
 LOG = REPORT.with_suffix(".log")
+RUST_GATEWAY = False
+SPOOL_HANDOFF = False
 COMPOSE = [
     "docker", "compose", "--env-file", ".env.private-link", "-p", PROJECT, "--profile", "test",
     "-f", "compose.yaml", "-f", "compose.private-link.yaml",
@@ -72,9 +75,13 @@ def queued():
     )}
 
 
-def confirm(keys):
+def receipt_keys():
     records = database("SELECT tenant_id,sensor_id,event_id FROM telemetry.event_receipts")
-    return keys <= {tuple(row.split("|")) for row in records.splitlines()}
+    return {tuple(row.split("|")) for row in records.splitlines()}
+
+
+def confirm(keys):
+    return keys <= receipt_keys()
 
 
 def registry_http_status():
@@ -84,7 +91,98 @@ def registry_http_status():
     return int(match[1]) if match else None
 
 
-def verify():
+def use_overlay(overlay, enabled):
+    if overlay in COMPOSE and not enabled:
+        index = COMPOSE.index(overlay)
+        del COMPOSE[index - 1:index + 1]
+    elif enabled and overlay not in COMPOSE:
+        COMPOSE.extend(("-f", overlay))
+
+
+def boot_gateway(rust):
+    use_overlay("compose.rust-gateway.yaml", rust)
+    compose("up", "-d", "--no-deps", "--no-build", "--pull", "never",
+            "--force-recreate", "--wait", "--wait-timeout", "45", "gateway")
+
+
+def run_response_loss_handoffs():
+    cloud = STATE / "cloud-upload-fault.conf"
+    config = (ROOT / "config/nginx/cloud-uplink.conf").read_text()
+    fallback = "    location / {"
+    require(config.count(fallback) == 1, "Expected one fallback in the cloud test configuration")
+    fault_route = """    location = /internal/v1/telemetry/batches {
+        resolver 127.0.0.11 valid=5s ipv6=off;
+        resolver_timeout 2s;
+        set $upload_fixture http://upload-fault:8080;
+        proxy_pass $upload_fixture;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 4s;
+        proxy_next_upstream off;
+    }
+
+"""
+    cloud.write_text(config.replace(fallback, fault_route + fallback))
+    fault_script = ROOT / "scripts/ci/upload-response-fault.py"
+    overlay = STATE / "upload-fault.json"
+    overlay.write_text(json.dumps({"services": {
+        "cloud-uplink": {"volumes": [f"{cloud}:/etc/nginx/conf.d/default.conf:ro"]},
+        "upload-fault": {
+            "image": "iot-platform-alarm-receiver:test",
+            "entrypoint": ["python", "/test/upload-response-fault.py"],
+            "command": [],
+            "networks": ["gateway-api"],
+            "volumes": [f"{fault_script}:/test/upload-response-fault.py:ro"],
+        },
+    }}))
+    COMPOSE.extend(("-f", str(overlay)))
+    compose("up", "-d", "--no-build", "--pull", "never", "upload-fault")
+    compose("up", "-d", "--no-deps", "--no-build", "--pull", "never", "--force-recreate", "cloud-uplink")
+    eventually("the fault proxy in pass-through mode", lambda: registry_http_status() == 401)
+
+    evidence = []
+    for source_is_rust in (True, False):
+        compose("stop", "cloud-uplink")
+        eventually("a populated spool for both tenants",
+                   lambda: len(counts := queued()) == len(TENANTS) and min(counts.values()) >= 12)
+        compose("stop", "simulator", "gateway")
+        saved = spool_keys()
+        baseline = receipt_keys()
+        boot_gateway(source_is_rust)
+        compose("exec", "-T", "upload-fault", "touch", "/tmp/iot-upload-fault/armed")
+        compose("start", "cloud-uplink")
+        eventually("one lost upload response for each tenant", lambda:
+                   compose("exec", "-T", "upload-fault", "sh", "-ec",
+                           "find /tmp/iot-upload-fault -maxdepth 1 -name 'lost-*' | wc -l"
+                           ).stdout.strip() == "2", timeout=60)
+        compose("stop", "gateway")
+        witnessed = (receipt_keys() - baseline) & saved
+        require({tenant for tenant, _, _ in witnessed} == set(TENANTS),
+                "The lost responses did not produce a durable commit in both tenants")
+        require(witnessed <= spool_keys(), "A lost response caused the source to discard a queued event")
+        boot_gateway(not source_is_rust)
+        compose("exec", "-T", "upload-fault", "sh", "-ec",
+                "rm /tmp/iot-upload-fault/armed /tmp/iot-upload-fault/lost-*")
+        eventually("the replacement gateway to settle the existing queue", lambda:
+                   queued() == dict.fromkeys(TENANTS, 0), timeout=90)
+        require(confirm(saved), "The shared spool handoff lost at least one sampled event")
+        duplicates = database("""
+            SELECT count(*) FROM (
+                SELECT tenant_id,sensor_id,event_id FROM telemetry.readings
+                GROUP BY tenant_id,sensor_id,event_id HAVING count(*) > 1
+            ) AS duplicate_rows
+        """)
+        require(duplicates == "0", "A replay created duplicate readings")
+        evidence.append({
+            "source": "rust" if source_is_rust else "java",
+            "target": "java" if source_is_rust else "rust",
+            "reconciled": len(saved), "committed_with_response_lost": len(witnessed),
+            "tenants": len(TENANTS), "duplicate_rows": int(duplicates),
+        })
+        compose("start", "simulator")
+    return evidence
+
+
+def require_fresh_project():
     require(not run("docker", "ps", "-aq", "--filter",
                     f"label=com.docker.compose.project={PROJECT}").stdout.strip(),
             "Private-link drill needs a fresh disposable Compose project")
@@ -92,8 +190,19 @@ def verify():
                     f"label=com.docker.compose.project={PROJECT}").stdout.strip(),
             "Private-link drill found existing project volumes")
     require(not STATE.exists(), "Private-link drill needs an unused fixture storage directory")
+
+
+def verify():
+    require_fresh_project()
     try:
         run("./scripts/stack.sh", "private-link", "up-built", capture=False)
+        if RUST_GATEWAY:
+            run("docker", "build", "--target", "rust-gateway", "-t",
+                "iot-platform-rust-gateway:dev", ".", capture=False)
+            boot_gateway(rust=True)
+            dashboard_port = int(compose("port", "frontend", "8080").stdout.strip().rsplit(":", 1)[1])
+            browser_live = run_path(str(ROOT / "scripts/ci/rust-browser.py"))["live"]
+            browser_live(dashboard_port, ".env.private-link", PROJECT)
         config = json.loads(compose("config", "--format", "json").stdout)["services"]
         require(set(config["gateway"]["networks"]) == {"sensors", "edge-api"},
                 "Gateway can bypass the field proxy")
@@ -158,12 +267,16 @@ def verify():
                    registry_http_status() == 401)
         eventually("recorded identities in the cloud receipt ledger", lambda: confirm(saved), timeout=65)
         require(container("edge-uplink") == edge_proxy, "Replay replaced the field uplink proxy")
+        handoffs = run_response_loss_handoffs() if SPOOL_HANDOFF else []
         REPORT.parent.mkdir(parents=True, exist_ok=True)
         REPORT.write_text(json.dumps({
             "image_architecture": arch, "unauthenticated_cloud_rejected": True,
             "cloud_route_allowlist_verified": True, "storage_preflight_verified": True,
             "gateway_recreated_during_wan_outage": True, "replayed_identities": len(saved),
             "tenants": len(TENANTS),
+            "gateway": "rust" if RUST_GATEWAY else "java",
+            "live_controls_tested": RUST_GATEWAY,
+            "shared_spool_handoffs": handoffs,
         }, indent=2) + "\n")
         print(REPORT)
     finally:
@@ -174,4 +287,16 @@ def verify():
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rust-gateway", action="store_true")
+    parser.add_argument("--spool-handoff", action="store_true")
+    args = parser.parse_args()
+    RUST_GATEWAY = args.rust_gateway
+    SPOOL_HANDOFF = args.spool_handoff
+    if SPOOL_HANDOFF and not RUST_GATEWAY:
+        parser.error("The spool handoff requires --rust-gateway.")
+    if RUST_GATEWAY:
+        ENV.update(IOT_RUST_GATEWAY_PLATFORM="linux/amd64", IOT_RUST_GATEWAY_TAG="dev")
+        REPORT = ROOT / "build/ci/rust-gateway-private-link.json"
+        LOG = REPORT.with_suffix(".log")
     verify()

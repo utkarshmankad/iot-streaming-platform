@@ -68,6 +68,39 @@ Package the verified backup directory, its manifest and the required WAL with th
 
 **FT-01J · Monitoring loss and sleep.** Stop the pilot alarm receiver or a monitored service and capture the last good scrape or watchdog delivery. Restore it and check firing and resolved history. Record the sleep and wake times during one laptop sleep interval and confirm the receiver reports the watchdog gap after evaluation resumes. Compare the recorded interval with the pilot timeline. The sleep during FT-01G can satisfy this check when the power log and watchdog evidence agree.
 
+## Rust migration outage drill
+
+For M5.4.2, use a dedicated checkout of the tested Rust migration revision and start after the Java soak stops. The drill creates a fresh Compose project, mounts a separate gateway spool, and configures the same private-link simulation with Rust on both sides. It uses 60 one-hertz streams per tenant and runs with cached images. Check free space for the two queues, TimescaleDB and WAL, the simulator identity journal, and the two reconciliation exports. Use the measured pilot growth and the existing 30% queue-storage margin when planning headroom. [Calibration and storage estimates](calibration.md)
+
+Stage the images while online. The Java backend image still supplies the one-time registry migration job. The running backend and gateway use the two separately built Rust images.
+
+```sh
+run_id="$(date -u +%Y%m%d-%H%M%S)"
+image_tag="m5-outage-$(git rev-parse --short=12 HEAD)"
+evidence="$PWD/run-artifacts/m5-outage-$run_id"
+
+stage_compose() {
+    IOT_STACK_IMAGE_TAG="$image_tag" \
+        IOT_STACK_DB_PASSWORD="$(openssl rand -hex 24)" \
+        IOT_STACK_MQTT_HEALTH_PASSWORD="$(openssl rand -hex 24)" \
+        docker compose --profile test "$@"
+}
+
+stage_compose build backend simulator frontend alarm-receiver
+docker build --platform linux/arm64 --target rust-backend \
+    -t "iot-platform-rust-backend:$image_tag" .
+docker build --platform linux/arm64 --target rust-gateway \
+    -t "iot-platform-rust-gateway:$image_tag" .
+stage_compose pull timescaledb mosquitto prometheus alertmanager
+
+python3 -B scripts/migration-outage.py start "$evidence" \
+    --run-id "$run_id" --image-tag "$image_tag"
+```
+
+Check the running drill with `python3 -B scripts/migration-outage.py status "$evidence"`. If the runner exits, use `python3 -B scripts/migration-outage.py resume "$evidence"` from the same checkout and preserve its Docker project, images, and spool. The runner credits time from the durable simulator and gateway counters, records sampling gaps, and restarts the gateway halfway through the active window with the link still cut. Compare long gaps with the Mac's sleep and wake records. After 24 active hours it reconnects the link, records live replay, and stops generating once the queues are nearly drained so it can reconcile the complete identity sets.
+
+Review `report.json` alongside `timeline.ndjson`. Verify at least 86,400 active seconds, preserved queued readings after the gateway restart, and delivery alarm firing and recovery for both tenants. Compare the replayed 15-minute trends with TimescaleDB and require zero unexplained losses and duplicate rows in both tenants. Keep the run evidence with the isolated storage state. Keep its credentials, identity exports, and private-link keys outside Git. Short hosted rehearsals provide wiring and recovery evidence. Record the full-duration run separately before closing M5.4.2.
+
 ## Reconcile a drained pilot
 
 After measuring recovery under live load, pause new readings and leave the simulator running to receive durable receipts. Check both tenants' `iot_simulator_pending_events` and `iot_gateway_spool_events` counters until they reach zero and retain the metrics that show both queues drained. Stop the simulator and gateway, then copy the closed simulator database and export the two PostgreSQL identity sets in order. Run these commands while still in the pilot project and keep the evidence with its case.

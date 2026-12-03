@@ -1,0 +1,26 @@
+[package]
+name = "iot-backend"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum.workspace = true
+tokio.workspace = true
+iot-contracts = { path = "../contracts" }
+prost = "0.14.4"
+sha2 = "0.10"
+sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring-webpki", "uuid", "derive", "chrono"] }
+tempfile = "3"
+uuid = { version = "1", features = ["serde", "v4"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+http-body-util = "0.1"
+bcrypt = "0.19"
+serde = { version = "1", features = ["derive"] }
+subtle = "2"
+base64 = "0.22"
+ring = "0.17"
+serde_json = "1"
+url = "2"
+prometheus = { version = "0.14", default-features = false }

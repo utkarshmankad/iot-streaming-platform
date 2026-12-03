@@ -1,0 +1,5 @@
+# Opt-in browser and recovery candidate. The registry migration job stays on the existing image.
+services:
+  backend:
+    image: iot-platform-rust-backend:${IOT_RUST_BACKEND_TAG:-dev}
+    build: !reset null

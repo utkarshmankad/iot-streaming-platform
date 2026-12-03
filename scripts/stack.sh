@@ -1,6 +1,10 @@
 #!/bin/sh
 set -eu
 
+usage() {
+    printf '%s\n' 'Usage: scripts/stack.sh {local|test|pilot|private-link|rust-private-link} {up|build|up-built|offline-up|status|down|reset}' >&2
+}
+
 case "${1:-}" in
     local)
         project=iot-platform-local
@@ -17,15 +21,20 @@ case "${1:-}" in
         credentials=.env.private-link
         default_port=18085
         ;;
+    rust-private-link)
+        project=iot-platform-rust-private-link
+        credentials=.env.rust-private-link
+        default_port=18086
+        ;;
     *)
-        printf '%s\n' 'Usage: scripts/stack.sh {local|test|pilot|private-link} {up|build|up-built|offline-up|status|down|reset}' >&2
+        usage
         exit 2
         ;;
 esac
 profile=$1
 deployment=$profile
 case "$deployment" in
-    pilot|private-link) profile=test ;;
+    pilot|private-link|rust-private-link) profile=test ;;
 esac
 action=${2:-}
 
@@ -75,7 +84,7 @@ case "$action" in
     down) set -- down ;;
     reset) set -- down --volumes ;;
     *)
-        printf '%s\n' 'Usage: scripts/stack.sh {local|test|pilot|private-link} {up|build|up-built|offline-up|status|down|reset}' >&2
+        usage
         exit 2
         ;;
 esac
@@ -95,25 +104,30 @@ fi
 export IOT_HTTP_PORT=${IOT_HTTP_PORT:-$default_port}
 export IOT_STACK_IMAGE_TAG=$profile
 backup_config=.env.backup-$profile
-if [ "$deployment" != private-link ] && [ -f "$backup_config" ]; then
+if [ "$deployment" = private-link ] || [ "$deployment" = rust-private-link ]; then
+    if [ "$deployment" = rust-private-link ]; then
+        IOT_PRIVATE_LINK_STATE=${IOT_RUST_PRIVATE_LINK_STATE:-"$PWD/run-artifacts/rust-private-link"}
+        IOT_STACK_IMAGE_TAG=rust-private-link
+        set -- -f compose.rust-gateway.yaml "$@"
+    else
+        IOT_PRIVATE_LINK_STATE=${IOT_PRIVATE_LINK_STATE:-"$PWD/run-artifacts/private-link"}
+        IOT_STACK_IMAGE_TAG=${IOT_PRIVATE_LINK_IMAGE_TAG:-test}
+    fi
+    case "$IOT_PRIVATE_LINK_STATE" in
+        /*) ;;
+        *) printf '%s\n' 'Use an absolute path for private-link state.' >&2; exit 1 ;;
+    esac
+    IOT_EDGE_STORAGE="$IOT_PRIVATE_LINK_STATE/storage"
+    export IOT_PRIVATE_LINK_STATE IOT_EDGE_STORAGE
+    case "$action" in
+        up|up-built|offline-up) sh scripts/private-link-init.sh "$IOT_PRIVATE_LINK_STATE" "$IOT_EDGE_STORAGE" ;;
+    esac
+    set -- -f compose.private-link.yaml "$@"
+elif [ -f "$backup_config" ]; then
     IOT_BACKUP_DIR=$(sed -n '1p' "$backup_config")
     IOT_BACKUP_TARGET_ID=$(sed -n '2p' "$backup_config")
     export IOT_BACKUP_DIR IOT_BACKUP_TARGET_ID
     set -- -f compose.backup.yaml "$@"
 fi
 if [ "$deployment" = pilot ]; then set -- -f compose.pilot-fault.yaml "$@"; fi
-if [ "$deployment" = private-link ]; then
-    IOT_PRIVATE_LINK_STATE=${IOT_PRIVATE_LINK_STATE:-"$PWD/run-artifacts/private-link"}
-    case "$IOT_PRIVATE_LINK_STATE" in
-        /*) ;;
-        *) printf '%s\n' 'Use an absolute path for IOT_PRIVATE_LINK_STATE.' >&2; exit 1 ;;
-    esac
-    IOT_EDGE_STORAGE="$IOT_PRIVATE_LINK_STATE/storage"
-    IOT_STACK_IMAGE_TAG=${IOT_PRIVATE_LINK_IMAGE_TAG:-test}
-    export IOT_PRIVATE_LINK_STATE IOT_EDGE_STORAGE
-    case "$action" in
-        up|up-built|offline-up) sh scripts/private-link-init.sh "$IOT_PRIVATE_LINK_STATE" "$IOT_EDGE_STORAGE" ;;
-    esac
-    set -- -f compose.private-link.yaml "$@"
-fi
 exec docker compose --env-file "$credentials" --project-name "$project" --profile "$profile" -f compose.yaml "$@"

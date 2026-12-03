@@ -29,7 +29,9 @@ services:
           exit 1
         fi
         rm -- "$$probe"
-        exec java -jar /app/application.jar
+        exec "$$@"
+      - gateway-storage-preflight
+    command: [java, -jar, /app/application.jar]
     volumes: !override
       - type: bind
         source: ${IOT_EDGE_STORAGE:?Initialize the private-link profile first}

@@ -6,6 +6,8 @@ Repository baseline: `architecture.md` is recorded in local commit `af3a48d`. Th
 
 ## How to work through the plan
 
+The following workflow applies to tasks targeting `main`. The M5 milestone records where the Rust validation work is tracked.
+
 Each checklist item is a short-lived branch and pull request from current `main`, named `<type>/<task-id>-<description>`. Use a Conventional Commit title and include the relevant spec IDs, verification evidence and any known limits. Split items that cannot land independently into smaller task IDs. Keep the task unchecked in its implementation PR. After GitHub confirms that PR merged into `main`, open a docs-only PR to check off the task and link the implementation PR in the Change history. The completion PR uses the same required CI and squash-merge rules. Keep unfinished feature paths behind configuration until they can pass a full smoke test.
 
 Use a separate checkout for implementation. The hourly runner fetches and fast-forwards the laptop checkout of `main` at the start of each run and after a confirmed merge. It verifies that the local commit and tracked tree match `origin/main`. If local changes, a different branch or divergent commits prevent a safe fast-forward, report the blocker and preserve the checkout.
@@ -58,6 +60,59 @@ Use a separate checkout for implementation. The hourly runner fetches and fast-f
 
 **Exit gate.** The report records pass/fail and supporting evidence for every acceptance criterion. Performance and recovery targets are confirmed by observations from the actual laptop deployment.
 
+## M5 · Migrate the cloud backend and ARM64 gateway to Rust
+
+Initial Rust development and CI ran on `work/rust-migration` while the Java soak and M4.4 proceeded. With the Java baseline published, integrate the Rust backend and ARM64 gateway source and test profiles through protected `main`. The default Compose stack uses Java. Run the remaining outage and cutover validation in an isolated Compose project and keep Rust opt-in until M5.5 is complete.
+
+### M5.1 · Scaffold Rust and establish compatibility
+
+- [x] **M5.1.1.** Set up the Cargo workspace, Rust Docker build targets, isolated Compose project, and Rust checks in the existing CI gate.
+- [x] **M5.1.2.** Generate Rust types from the existing Protobuf contracts and reuse the browser OpenAPI contract.
+- [x] **M5.1.3.** Capture Java behavior and prepare populated TimescaleDB and SQLite fixtures for migration and rollback tests.
+
+### M5.2 · Replace the cloud backend
+
+- [x] **M5.2.1.** Port registry provisioning, gateway authentication, telemetry ingestion, and heartbeats. Preserve schema validation, idempotency, and per-tenant authorization.
+- [x] **M5.2.2.** Port dashboard sessions, trends, sensor controls, and command expiry. Preserve the existing TimescaleDB schema and migration history.
+- [x] **M5.2.3.** Verify the Java gateway and React dashboard against the Rust backend, including alerts and restore behavior.
+
+### M5.3 · Replace the ARM64 gateway
+
+- [x] **M5.3.1.** Build the Linux ARM64 image and run it on the Mac with the four-CPU limit, Mosquitto, the private link, and a separate mount representing the SD card.
+- [x] **M5.3.2.** Port MQTT validation, the registry cache, durable SQLite buffering, fair replay, and command acknowledgments. Send the application-level acceptance receipt only after the reading is durably queued.
+- [x] **M5.3.3.** Verify that Rust and Java can each resume from the same populated spool, including after a restart or lost upload response.
+
+### M5.4 · Prove compatibility and recovery
+
+- [x] **M5.4.1.** Test all four Java/Rust backend and gateway combinations. Verify tenant isolation, trend accuracy, and sensor controls.
+- [ ] **M5.4.2.** Repeat the 24-active-hour outage and replay drill, storage and restart faults, and backup and restore. Reconcile both tenants’ event IDs. [Rust outage runbook](docs/pilot-faults.md#rust-migration-outage-drill).
+- [x] **M5.4.3.** Benchmark each replacement independently under the same load and durability settings. Record image size, RAM, CPU per reading, p95/p99 latency, and backlog drain time.
+
+#### Hosted benchmark
+
+All three cases ran on the same four-vCPU x86-64 GitHub runner with fresh volumes, the private-link simulation, the four-CPU gateway limit, and 60 one-hertz streams per tenant. The steady window followed a 45-second warmup and included 180 browser trend requests. Docker image sizes use decimal MB. RAM is the median and peak sampled container working set with inactive file cache excluded. [Benchmark artifact](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46727181793/artifacts/15533113804).
+
+| Component and comparison | Image (MB) | RAM median / peak (MiB) | CPU (µs per committed reading) |
+| --- | ---: | ---: | ---: |
+| Java backend, Java/Java baseline | 109.3 | 223.8 / 226.0 | 465 |
+| Rust backend, paired with Java gateway | 9.5 | 2.5 / 2.8 | 129 |
+| Java gateway, Java/Java baseline | 114.9 | 202.5 / 203.9 | 603 |
+| Rust gateway, paired with Java backend | 10.5 | 30.5 / 30.9 | 454 |
+
+| Backend / gateway | Steady readings/s | Ingest p95 / p99 (s) | 15-minute trend p95 / p99 (ms) | Queued readings after 30 s | Drain (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Java / Java | 119.8 | 1.43 / 1.49 | 8.1 / 13.5 | 3,637 | 4.82 |
+| Rust / Java | 121.0 | 1.43 / 1.49 | 6.0 / 10.2 | 3,600 | 5.76 |
+| Java / Rust | 120.2 | 1.43 / 1.49 | 9.0 / 16.3 | 3,658 | 5.79 |
+
+Ingest latency estimates interpolate within the 1.0–1.5 second receipt-to-commit histogram bucket. The simulator was stopped during the drain measurement so each case replayed a fixed backlog. M5.5 uses the completed local Java report for release comparison.
+
+### M5.5 · Validate and cut over after M4.4
+
+- [ ] **M5.5.1.** Compare the release candidate with the completed Java report. Require zero unexplained event loss or duplicate committed rows, trend p95 ≤ **500 ms**, ingest p95 ≤ **3 s**, and replay throughput ≥ **4×** steady load.
+- [ ] **M5.5.2.** Rehearse both switches and rollbacks with verified backups. Cut over the local backend first using the existing TimescaleDB, then switch the gateway with its existing spool. If rollback is needed, restart Java against the current data so writes accepted by Rust are preserved.
+- [ ] **M5.5.3.** Run a separate Rust soak and publish the comparison through protected `main`. Before production field rollout, validate restart, power loss, and SD-card behavior on one real ARM64 gateway.
+
 ## Acceptance evidence map
 
 | Spec acceptance | Primary evidence |
@@ -91,6 +146,12 @@ Record validated work discovered during implementation with a stable ID, origina
 - [x] **FU-08 · Preserve the primary SQLite write error during spool recovery.** Origin M4.2 bounded filesystem drill. The full gateway volume surfaced a generic SQLite result code. Check whether JDBC rollback or autocommit cleanup masks the original write error and preserve both errors in diagnostics. Verify on an independent scratch volume after M4.2. *(OPS-04, AC-11)*
 
 - [x] **FU-09 · Preserve the primary SQLite write error in the simulator outbox.** Origin FU-08 review. The outbox uses the same JDBC rollback and autocommit cleanup sequence. After FU-08, reproduce and fix error masking on a disposable simulator volume. Verify that the simulator reports the original write error and any cleanup error, recovers when space is freed, and preserves queued events and generation checkpoints. *(ING-02, OPS-04, AC-11)*
+
+- [x] **FU-10 · Keep the Java report’s base images clear of current OpenSSL findings.** Origin [M5.3.1 PR #97](https://github.com/utkarshmankad/iot-streaming-platform/pull/97). The image scan detected the same OpenSSL finding in the Java, frontend, and alarm receiver runtimes. Before merging the M4.4 report, verify protected `main` CI on patched packages and advance the validated package fixes through its normal PR workflow if the finding remains. Preserve the live soak images and baseline evidence. *(CI-01, OPS-03)*
+
+- [x] **FU-11 · Investigate intermittent Java ingest locking.** The concurrent receipt test in M5.4.3 CI returned HTTP 503 with a `PessimisticLockingFailureException`. Capture the underlying SQLSTATE in an isolated fixture and check whether the first writes to a new daily TimescaleDB chunk contribute to the failure. Verify that retrying with the original identities preserves committed, duplicate, and conflict outcomes. Keep the live Java soak on its pinned build. [Integration test failure](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46723140764/job/142914359047). *(ING-02–03, AC-09)*
+
+- [x] **FU-12 · Verify Rust delivery across a fresh TimescaleDB chunk.** Origin [FU-11 fixture PR #109](https://github.com/utkarshmankad/iot-streaming-platform/pull/109). Use the same pinned database to overlap writes to a fresh daily chunk during an isolated Rust replay. Measure the time from any retryable response to successful delivery and verify that the Rust gateway preserves event IDs and reconciles each reading and receipt. Use the existing M5.4.2 replay evidence and test fixtures. *(ING-02–03, AC-07, AC-09)*
 
 ## Change history
 
@@ -152,4 +213,21 @@ Record changes to milestone sequence, tasks or exit gates here in the same pull 
 | FU-03 and FU-04 scope · 2026-11-28 | This revision | Approved local simulation of the field/cloud topology and surviving devices. Chose the encrypted private link over the internet for production and its Docker simulation for both follow-ups. |
 | FU-03 private-link simulation | [PR #76](https://github.com/utkarshmankad/iot-streaming-platform/pull/76) | Verified native ARM64 Docker, mutually authenticated TLS, route allowlisting and mount preflight. Recreated the gateway during a simulated WAN cut and confirmed replay of 48 sampled durable identities across both tenants. (FU-03) |
 | FU-04 surviving field recovery | [PR #78](https://github.com/utkarshmankad/iot-streaming-platform/pull/78) | Restored a verified cloud database backup while the simulated field stayed running. Confirmed the surviving pause at version 2, a held recovery floor of 3, and a fresh enable at version 4. A stale command had no effect and a delayed acknowledgment left the old command Expired. (FU-04) |
+| FU-10 patched runtime packages · 2026-12-04 | [PR #113](https://github.com/utkarshmankad/iot-streaming-platform/pull/113) | Verified and merged patched OpenSSL and BusyBox packages for the Java, frontend and alarm receiver images before publishing the Java baseline. |
 | M4.3 Java soak and M4.4 baseline · 2026-12-04 | This revision | Sealed the 72-hour soak with 69.71 estimated active hours. Recovered the stopped SQLite snapshot with the deadline in place. Both queues were empty at handoff, and all 30,116,603 readings reconciled with zero duplicate rows or unexplained losses. Published the [Java baseline](docs/java-soak-baseline.md) and [snapshot recovery runbook](docs/soak-finalization-runbook.md). |
+| M5 Rust migration · 2026-12-01 | This revision | Approved parallel development of the Rust cloud backend and ARM64 gateway on an integration branch during M4.3 and M4.4. Release validation and local cutover follow the completed Java baseline. (M5.1–M5.5) |
+| M5.1.2 Rust Protobuf contracts · 2026-12-01 | [PR #87](https://github.com/utkarshmankad/iot-streaming-platform/pull/87) | Generated shared Rust wire types and verified explicit zero readings and pause commands. The browser OpenAPI contract remains shared. [Required CI](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46598323108). |
+| M5.1 Rust scaffolds and Java fixtures · 2026-12-01 | [PR #88](https://github.com/utkarshmankad/iot-streaming-platform/pull/88) | Verified native AMD64 and ARM64 Rust builds, readiness and image scans. Captured Java behavior and populated TimescaleDB and SQLite fixtures for both tenants. [Required CI and fixture evidence](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46601261622). (M5.1.1, M5.1.3) |
+| M5.2.1 Rust registry and ingestion · 2026-12-01 | [PR #91](https://github.com/utkarshmankad/iot-streaming-platform/pull/91) | Verified identical registry bytes and projections, tenant-scoped heartbeats, schema validation and replay across Java and Rust using the existing receipt ledger. [Required CI and parity evidence](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46610147504). |
+| M5.2.2 Rust browser and controls · 2026-12-01 | [PR #92](https://github.com/utkarshmankad/iot-streaming-platform/pull/92) | Verified sessions, four trend resolutions, shared command state and expiry, restore hold, and live pause and resume through the Java gateway and React dashboard on the original database schema. [Required CI and parity evidence](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46648644109). |
+| M5.2.3 Rust backend operational verification · 2026-12-01 | [PR #94](https://github.com/utkarshmankad/iot-streaming-platform/pull/94) | Completed after merge. Verified the Java gateway and React dashboard, database and backup alarm firing and resolution, point-in-time restore, held controls and replay for both tenants with zero unconfirmed readings. [Required CI and recovery evidence](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46655919154). (M5.2.3) |
+| M5.3.1 ARM64 gateway layout · 2026-12-01 | [PR #97](https://github.com/utkarshmankad/iot-streaming-platform/pull/97) | Completed after merge. Verified the same Linux ARM64 image in hosted CI and in an isolated Mac Compose project with a four-CPU quota, a writable host spool mount, Mosquitto reachability and mutual TLS between the field and cloud proxies. Verified that a missing storage marker prevents startup. [Required CI and ARM64 evidence](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46665652771). |
+| M5.3.2–3 Rust gateway and shared spool · 2026-12-02 | [PR #99](https://github.com/utkarshmankad/iot-streaming-platform/pull/99) | Verified MQTT v5 validation, durable acceptance receipts, live sensor controls, registry caching, and private-link replay. Both tenants shared the existing SQLite spool across runtime changes. Reconciled 36 identities from Rust to Java and 30 from Java to Rust after intentionally losing successful upload responses, with zero duplicate database rows. [Required CI and handoff evidence](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46675912111/artifacts/15505601307). |
+| M5.4.1 Java and Rust compatibility matrix · 2026-12-02 | [PR #101](https://github.com/utkarshmankad/iot-streaming-platform/pull/101) | Verified Java/Java, Java/Rust, Rust/Java, and Rust/Rust with the same private link and browser entry point. All pairings preserved tenant isolation with overlapping MQTT IDs, applied live pause and resume, and matched raw counts, minimum, maximum, and mean at 15-minute, hourly, daily, and weekly resolutions. [Required CI and matrix evidence](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46718347025/artifacts/15526182744). |
+| M5.4.3 Java locking follow-up · 2026-12-02 | [PR #103](https://github.com/utkarshmankad/iot-streaming-platform/pull/103) | Recorded the HTTP 503 from concurrent Java ingest in FU-11 for an isolated diagnosis with the pinned TimescaleDB image. |
+| M5.4.2 Rust storage and restore preparation · 2026-12-02 | [PR #102](https://github.com/utkarshmankad/iot-streaming-platform/pull/102) | Verified `SQLITE_FULL` on a 16 MiB scratch spool and reconciled 330 readings across both tenants with zero duplicate rows and no unexplained losses. The Rust-to-Rust point-in-time restore recovered all 48 queued readings. M5.4.2 remains open for the full outage. [Required CI and recovery evidence](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46724764071/artifacts/15532107155). |
+| M5.4.3 Independent Rust runtime benchmarks · 2026-12-02 | [PR #103](https://github.com/utkarshmankad/iot-streaming-platform/pull/103) | Compared the Java pair with each Rust replacement under the same hosted workload and durability settings. Preserved Docker image sizes, RAM, CPU per committed reading, ingest and trend p95/p99, and backlog drain durations. [Required CI](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46727181793/attempts/2) · [Benchmark evidence](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46727181793/artifacts/15533113804). |
+| M5.4.2 Short Rust outage rehearsal · 2026-12-02 | [PR #106](https://github.com/utkarshmankad/iot-streaming-platform/pull/106) | Accumulated 81 active seconds over 91 elapsed seconds on the hosted private-link profile. The gateway restart preserved all 5,593 queued readings. Both tenants reconciled all 13,978 generated readings with zero unexplained losses or duplicate rows, and their replayed 15-minute trends matched raw TimescaleDB readings. [Required CI and rehearsal evidence](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46729726543/artifacts/15535800364). |
+| FU-11 First-chunk ingest lock diagnosis · 2026-12-02 | [PR #109](https://github.com/utkarshmankad/iot-streaming-platform/pull/109) | Reproduced PostgreSQL deadlock `40P01` on TimescaleDB 2.27.0. The new daily chunk requested a `ShareRowExclusiveLock` on `telemetry.event_receipts` while the concurrent request waited for the receipt transaction. Across both batches, including the retry with the original batch after HTTP 503, the test recorded two new commits, one duplicate, and one changed-content conflict with matching reading and receipt counts. Recorded the Rust follow-up in FU-12. [Integration test artifact](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46772723076/artifacts/15553451020). |
+| FU-12 Rust replay at daily chunk creation · 2026-12-02 | [PR #111](https://github.com/utkarshmankad/iot-streaming-platform/pull/111) | Buffered a reading per tenant during isolation and verified the retry through the Rust gateway, private link, and TimescaleDB 2.27.0. After a first-chunk deadlock returned HTTP 503, the Rust backend accepted the original reading as a duplicate in 1.222 seconds for tenant A and 1.097 seconds for tenant B. Both spools drained, and each event ID reconciled to one reading and one receipt. Both tenants also committed live readings after a cold-start deadlock before the controlled cases. [Required CI and retry evidence](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46781406423/artifacts/15558436812). |
+| M5 Rust source integration · 2026-12-04 | This revision | Brought the reviewed Rust backend and ARM64 gateway changes through protected main with explicit Compose opt-ins. The 24-active-hour outage and M5.5 release validation and cutover remain tracked. |

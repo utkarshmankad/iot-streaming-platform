@@ -12,3 +12,5 @@ services:
   backend:
     environment:
       IOT_CONTROL_RESTORE_HOLD: ${IOT_CONTROL_RESTORE_HOLD:-true}
+  gateway:
+    command: !reset null

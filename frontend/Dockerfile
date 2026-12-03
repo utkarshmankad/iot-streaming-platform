@@ -6,7 +6,7 @@ COPY frontend/index.html frontend/tsconfig.json frontend/vite.config.mjs ./
 COPY frontend/src/ src/
 RUN npm run build
 
-FROM nginx:1.30.7-alpine3.24
+FROM nginx:1.31-alpine3.24
 # Require patched packages in the inherited Alpine runtime.
 RUN apk add --no-cache 'libxml2>=2.13.9-r3' 'busybox>=1.37.0-r32' 'ssl_client>=1.37.0-r32' \
     'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0'

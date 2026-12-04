@@ -101,6 +101,40 @@ Check the running drill with `python3 -B scripts/migration-outage.py status "$ev
 
 Review `report.json` alongside `timeline.ndjson`. Verify at least 86,400 active seconds, preserved queued readings after the gateway restart, and delivery alarm firing and recovery for both tenants. Compare the replayed 15-minute trends with TimescaleDB and require zero unexplained losses and duplicate rows in both tenants. Keep the run evidence with the isolated storage state. Keep its credentials, identity exports, and private-link keys outside Git. Short hosted rehearsals provide wiring and recovery evidence. Record the full-duration run separately before closing M5.4.2.
 
+### Accelerated Rust drill · Uneven MQTT publishing
+
+**Situation.** The 4 December 2026 ARM64 volume drill offered 1,200 readings per second across two tenants. Its three-active-hour buffering window targeted 5,184,000 queued readings per tenant. The gateway had a CPU quota of 3.6 cores on a four-vCPU VM. The Mac had RAM available, and the gateway used about 2–3% of the four-core budget during the slowdown. Both tenants were generating about 600 readings per second, but their durable gateway admission rates diverged to about 12 and 600 per second. The simulator outbox grew while gateway rejections, storage backpressure and MQTT inbox overflows stayed at zero.
+
+**Task.** Restore durable delivery for both tenants while the cloud link stays down. Preserve the original event IDs, the simulator outbox and the gateway spool. Judge progress by each tenant's queue growth toward its target. An aggregate readings-per-second figure can hide a stalled tenant.
+
+**Action.** Compare counter changes for each tenant over several samples. Inspect the simulator's `iot_simulator_generated_events_total`, `iot_simulator_pending_events` and `iot_simulator_accepted_events_total` alongside the gateway's `iot_gateway_accepted_events_total`, `iot_gateway_backpressure_events_total` and `iot_gateway_mqtt_inbox_overflow_events_total`. Check CPU load and disk headroom at the same time. When generation continues and one publisher falls behind with no matching gateway errors, capture the checkpoint and reconnect the simulator's MQTT sessions by gracefully restarting only the isolated simulator.
+
+Set `evidence` to the accelerated run's evidence directory and `docker_context` to its dedicated Docker engine. The commands require the run to be partitioned and confirm the uplink is still stopped after the restart.
+
+```sh
+(
+    set -eu
+    umask 077
+    checkpoint="$evidence/status.json"
+    test "$(jq -er .phase "$checkpoint")" = partitioned
+    project="iot-m5-outage-$(jq -er .run_id "$checkpoint")"
+    simulator="$project-simulator-1"
+    uplink="$project-cloud-uplink-1"
+    dc() { docker --context "$docker_context" "$@"; }
+
+    test "$(dc inspect --format '{{.State.Status}}' "$uplink")" = exited
+    test "$(dc inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$simulator")" = "$project"
+    stamp=$(date -u +%Y%m%dT%H%M%SZ)
+    cp "$checkpoint" "$evidence/before-publisher-reconnect-$stamp.json"
+    dc restart --timeout 30 "$simulator"
+    test "$(dc inspect --format '{{.State.Status}}' "$uplink")" = exited
+)
+```
+
+Check `timeline.ndjson` over several subsequent samples. Confirm both tenants are admitting new readings, there are zero drops, and the restart kept the queued data. Continued imbalance after a reconnect calls for investigating the publisher's MQTT session and in-flight sends.
+
+**Result.** After the reconnect, gateway admission recovered to about 562 and 568 readings per second across the two tenants. Four consecutive samples recorded roughly 1,105–1,135 admissions per second combined. The run remained partitioned with zero drops through the observed recovery window. The session-level cause remained unconfirmed. Exact event reconciliation comes after replay, and the three-hour volume drill provides separate evidence from the 24-active-hour outage.
+
 ## Reconcile a drained pilot
 
 After measuring recovery under live load, pause new readings and leave the simulator running to receive durable receipts. Check both tenants' `iot_simulator_pending_events` and `iot_gateway_spool_events` counters until they reach zero and retain the metrics that show both queues drained. Stop the simulator and gateway, then copy the closed simulator database and export the two PostgreSQL identity sets in order. Run these commands while still in the pilot project and keep the evidence with its case.

@@ -15,10 +15,10 @@ import org.springframework.boot.gradle.tasks.bundling.BootJar
 
 plugins {
     jacoco
-    id("com.google.protobuf") version "0.10.0" apply false
-    id("com.github.spotbugs") version "6.5.13" apply false
-    id("com.diffplug.spotless") version "8.11.0" apply false
-    id("org.springframework.boot") version "4.1.2" apply false
+    id("com.google.protobuf") version "0.10.1" apply false
+    id("com.github.spotbugs") version "6.5.15" apply false
+    id("com.diffplug.spotless") version "8.12.0" apply false
+    id("org.springframework.boot") version "4.2.0" apply false
     id("info.solidsoft.pitest") version "1.19.0" apply false
 }
 
@@ -113,7 +113,7 @@ configure(services) {
     if (contractLibrary) {
         apply(plugin = "com.google.protobuf")
         extensions.configure<ProtobufExtension> {
-            protoc { artifact = "com.google.protobuf:protoc:4.36.2" }
+            protoc { artifact = "com.google.protobuf:protoc:4.37.0" }
         }
         (mainSource.extensions.getByName("proto") as SourceDirectorySet)
             .srcDir(rootProject.file("contracts/proto"))
@@ -159,9 +159,9 @@ configure(services) {
     }
 
     dependencies {
-        add("implementation", platform("org.springframework.boot:spring-boot-dependencies:4.1.2"))
+        add("implementation", platform("org.springframework.boot:spring-boot-dependencies:4.2.0"))
         if (contractLibrary) {
-            add("api", "com.google.protobuf:protobuf-java:4.36.2")
+            add("api", "com.google.protobuf:protobuf-java:4.37.0")
         } else {
             add("implementation", project(":contracts"))
             add("implementation", "org.springframework.boot:spring-boot-starter-webmvc")
@@ -172,7 +172,7 @@ configure(services) {
         add("testRuntimeOnly", "org.junit.platform:junit-platform-launcher")
         add("spotbugsPlugins", "com.h3xstream.findsecbugs:findsecbugs-plugin:1.14.0")
         if (name == "simulator" || name == "gateway") {
-            add("implementation", "org.xerial:sqlite-jdbc:3.54.1.0")
+            add("implementation", "org.xerial:sqlite-jdbc:3.55.0.0")
             add("implementation", "org.eclipse.paho:org.eclipse.paho.mqttv5.client:1.2.5")
             add("integrationTestImplementation", "org.testcontainers:testcontainers")
         }

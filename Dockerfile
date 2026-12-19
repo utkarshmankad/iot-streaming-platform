@@ -15,7 +15,7 @@ RUN ./gradlew :backend:bootJar :gateway:bootJar :simulator:bootJar --no-daemon
 FROM eclipse-temurin:25.0.5_8-jre-alpine AS java-runtime
 WORKDIR /app
 # Require patched packages in the inherited Alpine runtime.
-RUN apk add --no-cache 'libfontenc>=1.1.10-r0' 'busybox>=1.37.0-r32' 'ssl_client>=1.37.0-r32' \
+RUN apk add --no-cache 'libfontenc>=1.1.10-r0' 'busybox>=1.37.0-r35' 'busybox-binsh>=1.37.0-r35' 'ssl_client>=1.37.0-r35' \
     'openssl>=3.5.10-r0' 'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0' \
     && mkdir -p /var/lib/iot && chown 10001:10001 /var/lib/iot
 ARG SERVICE
@@ -34,7 +34,7 @@ WORKDIR /workspace/rust
 RUN cargo build --locked --release --workspace
 
 FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS rust-runtime
-RUN apk add --no-cache 'busybox>=1.37.0-r32' 'ssl_client>=1.37.0-r32' \
+RUN apk add --no-cache 'busybox>=1.37.0-r35' 'busybox-binsh>=1.37.0-r35' 'ssl_client>=1.37.0-r35' \
     'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0' \
     && mkdir -p /var/lib/iot && chown 10001:10001 /var/lib/iot
 USER 10001:10001

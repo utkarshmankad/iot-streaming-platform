@@ -62,7 +62,7 @@ Use a separate checkout for implementation. The hourly runner fetches and fast-f
 
 ## M5 · Migrate the cloud backend and ARM64 gateway to Rust
 
-Initial Rust development and CI ran on `work/rust-migration` while the Java soak and M4.4 proceeded. With the Java baseline published, integrate the Rust backend and ARM64 gateway source and test profiles through protected `main`. The default Compose stack uses Java. Run the remaining outage and cutover validation in an isolated Compose project and keep Rust opt-in until M5.5 is complete.
+Initial Rust development and CI ran on `work/rust-migration` while the Java soak and M4.4 proceeded. With the Java baseline published, integrate the Rust backend and ARM64 gateway source and test profiles through protected `main`. The default local Docker deployment selects the Rust backend and gateway. The Java compatibility baseline and rollback remain available, and the registry migrations continue to use the Java provisioner.
 
 ### M5.1 · Scaffold Rust and establish compatibility
 
@@ -111,7 +111,7 @@ Ingest latency estimates interpolate within the 1.0–1.5 second receipt-to-comm
 
 - [x] **M5.5.1.** Compare the release candidate with the completed Java report. Require zero unexplained event loss or duplicate committed rows, trend p95 ≤ **500 ms**, ingest p95 ≤ **3 s**, and replay throughput ≥ **4×** steady load. [Rust release validation](docs/rust-release-validation.md).
 - [x] **M5.5.2.** Rehearse both switches and rollbacks with verified backups. Cut over the local backend first using the existing TimescaleDB, then switch the gateway with its existing spool. If rollback is needed, restart Java against the current data so writes accepted by Rust are preserved. [Local cutover evidence](docs/rust-release-validation.md#local-cutover-and-rollback).
-- [ ] **M5.5.3.** Run a separate Rust soak and publish the comparison through protected `main`. Before production field rollout, validate restart, power loss, and SD-card behavior on one real ARM64 gateway.
+- **M5.5.3 (deferred by owner).** Rust soak reporting and physical ARM64 restart, power-loss and SD-card validation are outside the current development phase. Retain the existing soak evidence and revisit physical validation before field deployment if required by the owner.
 
 ## Acceptance evidence map
 
@@ -234,3 +234,4 @@ Record changes to milestone sequence, tasks or exit gates here in the same pull 
 | FU-12 Rust replay at daily chunk creation · 2026-12-02 | [PR #111](https://github.com/utkarshmankad/iot-streaming-platform/pull/111) | Buffered a reading per tenant during isolation and verified the retry through the Rust gateway, private link, and TimescaleDB 2.27.0. After a first-chunk deadlock returned HTTP 503, the Rust backend accepted the original reading as a duplicate in 1.222 seconds for tenant A and 1.097 seconds for tenant B. Both spools drained, and each event ID reconciled to one reading and one receipt. Both tenants also committed live readings after a cold-start deadlock before the controlled cases. [Required CI and retry evidence](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/46781406423/artifacts/15558436812). |
 | M5 Rust source integration · 2026-12-04 | This revision | Brought the reviewed Rust backend and ARM64 gateway changes through protected main with explicit Compose opt-ins. The Rust outage and M5.5 release validation and cutover remained open at integration. |
 | M5.4.2 accelerated outage accepted · 2026-12-11 | [PR #119](https://github.com/utkarshmankad/iot-streaming-platform/pull/119) · [storage and restore PR #102](https://github.com/utkarshmankad/iot-streaming-platform/pull/102) · [restart rehearsal PR #106](https://github.com/utkarshmankad/iot-streaming-platform/pull/106) | The owner accepted the calibrated 24-hour backlog volume as the Rust outage simulation. After 2 h 46 min of active buffering, both tenants exceeded the target, the gateway preserved its spool across restart, the delivery alarms fired and resolved, and the replayed trends matched TimescaleDB. Reconciliation found zero unexplained losses, duplicate rows, drops or rejections across 13,687,850 readings. The accelerated replay used paused generation. (M5.4.2) |
+| M5 Rust default deployment and M5.5.3 deferral | This revision | The owner approved making the Rust backend and gateway the default local Docker deployment and deferred soak reporting and physical ARM64 validation. Added explicit Java rollback and updated the Docker, architecture and recovery documentation. |

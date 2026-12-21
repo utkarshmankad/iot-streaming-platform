@@ -23,7 +23,7 @@ Keep at least 30 days of verified backup sets and the complete WAL required by e
 
 ## Restore and verify
 
-Use a checkout and local images matching the backup manifest. Use a fresh restore name and a free unprivileged loopback port. Have Docker storage available for the restored database, both queues, and the temporary recovery ledger.
+Use a checkout and local images matching the backup manifest. Local restores select Rust by default. For a Java rollback restore, pass `--backend java --gateway java` and ensure the matching Java images are cached. Test restores retain the Java compatibility defaults. Use a fresh restore name and a free unprivileged loopback port. Have Docker storage available for the restored database, both queues, and the temporary recovery ledger.
 
 ```sh
 python3 scripts/recovery.py local verify BACKUP_ID

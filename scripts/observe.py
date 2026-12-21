@@ -20,8 +20,11 @@ def compose(profile, *args, payload=None):
     testing = profile == "test"
     project = "iot-platform-ci" if testing else "iot-platform-local"
     envfile = ".env.test" if testing else ".env.stack"
+    files = ["-f", "compose.yaml"]
+    if not testing:
+        files.extend(("-f", "compose.override.yaml"))
     return subprocess.run(
-        ["docker", "compose", "--env-file", envfile, "-p", project, "--profile", profile, *args],
+        ["docker", "compose", "--env-file", envfile, "-p", project, "--profile", profile, *files, *args],
         cwd=ROOT, env=dict(os.environ, IOT_STACK_IMAGE_TAG=profile), input=payload,
         text=True, stdout=subprocess.PIPE, check=True, timeout=90,
     ).stdout

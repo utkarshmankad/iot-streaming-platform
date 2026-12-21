@@ -1,6 +1,6 @@
 # Environmental IoT streaming platform architecture
 
-**Version 0.9 · Specification v0.10**
+**Version 0.10 · Specification v0.12**
 
 The platform runs on a Mac in Docker Compose. The default deployment provides six simulated sensor types, two demo tenants, and a dashboard for trends and sampling control. The optional private-link profile models the field and cloud sides on the same Mac. The production design places the gateway and broker on an ARM64 field device with additional storage. The planned laptop soak targets about 1 GB of unique telemetry payloads per active day, with a 72-hour elapsed cap. [Requirements](specs.md) · [Delivery status](plan.md) · [Code map](docs/code-map.md)
 
@@ -12,9 +12,9 @@ flowchart LR
   Vault["Independent encrypted backup drive"]
   subgraph Laptop["Laptop · Docker Compose"]
     Web["Nginx · React dashboard"]
-    API["Java API · ingest, trends and commands"]
+    API["Rust API · ingest, trends and commands"]
     DB[("PostgreSQL + TimescaleDB")]
-    Edge["Java edge gateway"]
+    Edge["Rust edge gateway"]
     Sim["Java sensor simulator"]
     Outbox[("SQLite simulator outbox")]
     Spool[("SQLite gateway spool")]
@@ -25,7 +25,7 @@ flowchart LR
     Sim <-->|"MQTT · binary Protobuf"| Broker
     Broker <-->|"MQTT · binary Protobuf"| Edge
     Edge -->|"Batches, status and command polling"| API
-    API -->|"JDBC"| DB
+    API -->|"PostgreSQL (SQLx)"| DB
     Sim --- Outbox
     Edge --- Spool
     DB --> Backup
@@ -39,22 +39,22 @@ Publish only the frontend port on loopback. Use private Compose networks to sepa
 
 For development, `compose.dev.yaml` provides TimescaleDB and an authenticated Mosquitto instance on configurable loopback ports. The Java services and Vite run on the host for debugging and hot reload. The development database has its own named volume. The deployment topology above keeps those dependency ports internal.
 
-The deployment Compose file provides `local` and `test` profiles with distinct project names and storage. It builds separate images for backend, gateway, simulator and frontend, publishes only the dashboard on loopback, and isolates service links on internal Docker networks. A dedicated frontend ingress bridge has outbound masquerading disabled. M0 exposes Spring process readiness and metrics. Initial dependency readiness is checked by Compose before starting dependents. Runtime telemetry, dependency-specific readiness and the durable alarm receiver land with their feature tasks. [Local deployment runbook](docs/local-deployment.md)
+The deployment Compose file provides `local` and `test` profiles with distinct project names and storage. The default override selects the Rust backend and gateway. The local Java rollback and test baseline use the base Compose file. The Java simulator and Flyway provisioning job remain available in each deployment. It builds separate images for backend, gateway, simulator and frontend, publishes only the dashboard on loopback, and isolates service links on internal Docker networks. A dedicated frontend ingress bridge has outbound masquerading disabled. M0 exposes Spring process readiness and metrics. Initial dependency readiness is checked by Compose before starting dependents. Runtime telemetry, dependency-specific readiness and the durable alarm receiver land with their feature tasks. [Local deployment runbook](docs/local-deployment.md)
 
 ### Local field and cloud simulation
 
-Use the optional `private-link` Compose deployment on the Mac. Distinct Docker networks stand in for the field subnets, internet path and cloud subnets. The field simulator and Java gateway exchange binary Protobuf over Mosquitto on the field sensor network. The gateway calls a local uplink proxy. The proxy authenticates the cloud uplink's TLS certificate and presents its own client certificate. The cloud proxy allows only registry, telemetry, heartbeat and command endpoints, and the backend still requires its normal tenant-scoped gateway credentials. The simulated WAN carries only the TLS exchange. The dashboard is published on laptop loopback.
+Use the optional `rust-private-link` Compose deployment on the Mac. Distinct Docker networks stand in for the field subnets, internet path and cloud subnets. The field simulator and Rust gateway exchange binary Protobuf over Mosquitto on the field sensor network. The gateway calls a local uplink proxy. The proxy authenticates the cloud uplink's TLS certificate and presents its own client certificate. The cloud proxy allows only registry, telemetry, heartbeat and command endpoints, and the backend still requires its normal tenant-scoped gateway credentials. The simulated WAN carries only the TLS exchange. The dashboard is published on laptop loopback.
 
 ~~~mermaid
 flowchart LR
   subgraph Field
     Sim["Simulated sensors"] <-->|"MQTT 5"| MQTT["Mosquitto"]
-    MQTT <-->|"MQTT 5"| Gateway["Java gateway"]
+    MQTT <-->|"MQTT 5"| Gateway["Rust gateway"]
     Gateway --- Storage[("Bind mount · SD stand-in")]
     Gateway --> Edge["Field uplink proxy"]
   end
   subgraph Cloud
-    Ingress["Cloud uplink proxy"] --> API["Java backend"]
+    Ingress["Cloud uplink proxy"] --> API["Rust backend"]
     API --> DB[("TimescaleDB")]
     Web["React dashboard"] --> API
   end
@@ -65,7 +65,7 @@ The gateway container has a four-CPU limit in this profile. Before opening SQLit
 
 ### Future production and site recovery
 
-Production places the Java backend, TimescaleDB and React monitoring in the cloud. Each site retains the ARM64 gateway and Mosquitto on the same device. The gateway uses its additional mounted storage, such as the SD card, for its durable SQLite spool. Size that storage for seven days of unconfirmed readings at the site's design rate, including SQLite tables, indexes, WAL and free-space margin. The field gateway initiates mutually authenticated TLS to a dedicated cloud ingress over the internet. Use managed site credentials and trust roots in production. Keep the browser ingress, database and MQTT paths outside this link. Mount the SD card by filesystem UUID, verify it is writable before starting Compose, and provision broker ACLs and credentials through the deployment process.
+Production places the Rust backend, TimescaleDB and React monitoring in the cloud. Each site retains the ARM64 gateway and Mosquitto on the same device. The gateway uses its additional mounted storage, such as the SD card, for its durable SQLite spool. Size that storage for seven days of unconfirmed readings at the site's design rate, including SQLite tables, indexes, WAL and free-space margin. The field gateway initiates mutually authenticated TLS to a dedicated cloud ingress over the internet. Use managed site credentials and trust roots in production. Keep the browser ingress, database and MQTT paths outside this link. Mount the SD card by filesystem UUID, verify it is writable before starting Compose, and provision broker ACLs and credentials through the deployment process.
 
 | Scenario | Expected behavior |
 |---|---|
@@ -77,13 +77,13 @@ Production places the Java backend, TimescaleDB and React monitoring in the clou
 
 | Area | Choice and rationale |
 |---|---|
-| Build | Temurin Java 25, Spring Boot 4.x and a Gradle Kotlin DSL multi-project build. Use a pinned Gradle wrapper. Reuse the Java toolchain and testing model from Invoice Intel. Put the backend, gateway and simulator in separate modules with independent images. The common Docker build stage caches the checksum-pinned Gradle distribution before copying service source and shares the compiled artifacts across the three images. |
-| Backend | Spring MVC and Spring Security for APIs and operator sessions, HikariCP and PostgreSQL JDBC for explicit batch transactions, Flyway for schema migrations. Run migrations with a dedicated role and give application connections only the permissions they need. |
-| Edge and simulation | Java services share versioned telemetry schemas and validation fixtures with the backend. Use Protobuf Java generated classes and shared, versioned per-type validators. Use Eclipse Paho MQTT v5 for simulator and gateway clients, and Eclipse Mosquitto for the local broker. Use SQLite on local volumes with WAL and `synchronous=FULL` for durable acknowledgments. Keep SQLite writes short and serialize writes within each service. |
+| Build | Rust 1.100 with a locked Cargo workspace for backend, gateway and generated contracts. Temurin Java 25, Spring Boot 4.x and a pinned Gradle wrapper build the simulator, Flyway provisioner and Java rollback images. Both toolchains share compiled artifacts within their Docker build stages. |
+| Backend | Rust Axum and Tokio implement the HTTP APIs and sessions, with SQLx for PostgreSQL transactions. The Java provisioner runs Flyway migrations with a dedicated role. Use least-privilege runtime credentials and the existing schema. |
+| Edge and simulation | Rust gateway uses Prost, rumqttc, reqwest and SQLx with bundled SQLite. Java simulator uses generated Protobuf classes and Eclipse Paho MQTT v5. Both implement the shared contracts and per-type validation, with Eclipse Mosquitto as broker. Use SQLite WAL and `synchronous=FULL` for durable acknowledgments. Keep SQLite writes short and serialize them within each service. |
 | Transport | MQTT 5 over TCP with binary Protobuf for the sensor link. HTTP with bounded Protobuf batch bodies between gateway and backend. HTTP JSON for the browser API. The application outbox and spool own multi-day durability. |
 | Database | PostgreSQL with the TimescaleDB extension for the reading hypertable and 15-minute continuous aggregate. Select and pin a compatible PostgreSQL/TimescaleDB image pair after checking native arm64 and amd64 support in M0. Keep retention and compression settings explicit and record changes in benchmark runs. |
 | Frontend | React, TypeScript, Vite, Apache ECharts and TanStack Query for charting, query caching and polling. Nginx serves static assets and proxies API traffic. Use tenant-aware query keys and clear in-flight results when tenants switch. |
-| Operations | Spring Boot Actuator and Micrometer for health and metrics. Capture local Prometheus metrics and host/container resource counters. Evaluate alert rules in Prometheus, route with Alertmanager, and store notifications in an independent SQLite alarm ledger. Use PostgreSQL base backups plus WAL archiving and SQLite Online Backup API snapshots. |
+| Operations | Rust health and Prometheus endpoints preserve the existing Actuator-compatible paths and metric names. Java services use Spring Boot Actuator and Micrometer. Capture local Prometheus metrics and host/container resource counters. Evaluate alert rules in Prometheus, route with Alertmanager, and store notifications in an independent SQLite alarm ledger. Use PostgreSQL base backups plus WAL archiving and SQLite Online Backup API snapshots. |
 | Verification | JUnit, ArchUnit, Testcontainers with the pinned Timescale image, Vitest and Playwright for the browser. Gatling measures the short CI workload. A separate local runner drives the calibration, pilot, soak and recovery profiles. |
 
 The M0.2 scaffold uses Temurin Java 25, Gradle 9.9.1, Spring Boot 4.1.2, Node 24.22.2, npm 11.19.1, React 19.3.1, TypeScript 7.0.2 and Vite 8.3.8. The wrapper and dependency locks capture the build dependencies. The Compose milestone uses `timescale/timescaledb:2.27.0-pg17` and `eclipse-mosquitto:2.0.22`, both available for Linux arm64 and amd64. [Spring Boot requirements](https://docs.spring.io/spring-boot/system-requirements.html) · [SQLite durability settings](https://www.sqlite.org/pragma.html#pragma_synchronous) · [PostgreSQL continuous archiving](https://www.postgresql.org/docs/current/continuous-archiving.html)
@@ -95,7 +95,7 @@ sequenceDiagram
   participant S as Simulator
   participant M as MQTT broker
   participant G as Edge gateway
-  participant A as Java backend
+  participant A as Rust backend
   participant D as TimescaleDB
   participant U as React dashboard
   S->>S: Persist event in outbox
@@ -203,8 +203,8 @@ The dashboard distinguishes requested state, last confirmed state and connectivi
 ```mermaid
 sequenceDiagram
   participant UI as React dashboard
-  participant API as Java backend
-  participant Edge as Java gateway
+  participant API as Rust backend
+  participant Edge as Rust gateway
   participant Sim as Simulator
   UI->>API: Submit Pause with an idempotency key
   API->>API: Persist Pending and allocate command version
@@ -330,13 +330,13 @@ The private-link cloud restore drill keeps the field gateway, broker and simulat
 
 ## 8. Observability and alerting
 
-Prometheus scrapes private metrics targets every 15 seconds and evaluates the rules in `observability/alerts.yml`. Spring Boot services expose Micrometer counters, gauges and latency histograms. Collect broker counters from Mosquitto's `$SYS` topics, database fleet totals through a restricted SQL function, and application timing through Actuator. The Docker operator's local sampler exports native host disk use, Docker resource usage and Nginx access timing. Keep the Prometheus data directory on a persistent volume with a 30-day retention setting and a size limit provisioned to hold that window based on the pilot. Report earlier eviction if the size limit is reached. Record UTC time and run ID in daily CSV exports so resource measurements can be aligned with incidents. [Prometheus alerting rules](https://prometheus.io/docs/prometheus/latest/configuration/alerting_rules/)
+Prometheus scrapes private metrics targets every 15 seconds and evaluates the rules in `observability/alerts.yml`. Rust services expose compatible counters, gauges and latency histograms through Prometheus endpoints. Java services use Micrometer. Collect broker counters from Mosquitto's `$SYS` topics, database fleet totals through a restricted SQL function, and application timing through Actuator. The Docker operator's local sampler exports native host disk use, Docker resource usage and Nginx access timing. Keep the Prometheus data directory on a persistent volume with a 30-day retention setting and a size limit provisioned to hold that window based on the pilot. Report earlier eviction if the size limit is reached. Record UTC time and run ID in daily CSV exports so resource measurements can be aligned with incidents. [Prometheus alerting rules](https://prometheus.io/docs/prometheus/latest/configuration/alerting_rules/)
 
 | Source | Signals |
 |---|---|
 | Simulator and MQTT broker | Expected and generated samples, paused/stale/offline counts, outbox usage, receipt age, reconnects, broker drops and client counts |
 | Gateway | Accepted, invalid and duplicate events, spool occupancy, oldest queued event, retry rate, registry snapshot age and live/replay throughput |
-| Java API and PostgreSQL | Unique committed rows and original payload bytes, rejects and conflicts, commit latency, database readiness, trend API latency/errors and aggregate freshness |
+| Rust API and PostgreSQL | Unique committed rows and original payload bytes, rejects and conflicts, commit latency, database readiness, trend API latency/errors and aggregate freshness |
 | Control plane | Command outcomes, pending age and time to simulator ACK |
 | Containers, laptop and backup jobs | CPU, memory, restarts, storage headroom, WAL archive lag, verified snapshot age and backup target availability |
 
@@ -373,7 +373,7 @@ The simulator also records the original outbox SQLite error and cleanup codes in
 |---|---|
 | Runtime and access logs | Service stdout/stderr, collected by Docker and accessible with `docker compose logs --since … <service>`. Use structured JSON where supported, UTC timestamps and service/component, severity, reason and correlation fields. Start with `json-file`, `max-size: 20m` and `max-file: 5` per service. Export relevant excerpts during incidents before rotation removes them. |
 | Metrics and rule state | Prometheus persistent volume. Use the local Docker operator commands to inspect live rules and metrics. Export daily CSV summaries to `./run-artifacts/<run-id>/metrics/`. |
-| Alarm notifications | Alertmanager groups duplicates and sends firing/resolved webhook notifications to a local receiver independent of the Java API and TimescaleDB. Persist them idempotently in `alarms.sqlite` on a dedicated volume before returning HTTP success. Key incidents by alert fingerprint and start time. Record severity, state, onset, receipt and resolution timestamps and the runbook link. Retain at least 30 days and export `./run-artifacts/<run-id>/alarms.ndjson`. |
+| Alarm notifications | Alertmanager groups duplicates and sends firing/resolved webhook notifications to a local receiver independent of the backend API and TimescaleDB. Persist them idempotently in `alarms.sqlite` on a dedicated volume before returning HTTP success. Key incidents by alert fingerprint and start time. Record severity, state, onset, receipt and resolution timestamps and the runbook link. Retain at least 30 days and export `./run-artifacts/<run-id>/alarms.ndjson`. |
 | Commands and security audit | Tenant-scoped PostgreSQL audit tables record operator actions and command outcomes. Runtime logs record authentication failures with reason codes and minimal identifiers. Restrict audit reads to authorized users and omit credentials, cookies and raw telemetry. |
 | Soak and recovery evidence | Local ignored directory `./run-artifacts/<run-id>/` contains summaries, alarm exports, incident logs and backup or restore drill reports. Track its storage usage in disk forecasts. |
 
@@ -459,3 +459,4 @@ Record changes to design decisions, interfaces or operational behavior here in t
 | Field/cloud private link and simulated recovery · 2026-11-28 | This revision | Replaced the dedicated two-host LAN exercise with a field/cloud simulation using a mutually authenticated TLS link, a mounted storage stand-in and a surviving simulator for control recovery. (REQ-05–06, FU-03–04) |
 | FU-04 surviving field simulation | This revision | Added held cloud recovery from a verified physical PostgreSQL backup, live device state reconciliation, and coverage for stale commands and late acknowledgments over the private link. (OPS-06, CTL-01–02) |
 | Project documentation | This revision | Updated the deployment overview and added diagrams for registry relationships and command acknowledgment, expiry and restore hold. Linked the implemented paths to their source and runbooks. |
+| Rust default deployment | This revision | Selected Rust backend and gateway through the default Compose override, retained the Java provisioning and rollback path, and updated local recovery and the private-link deployment. (REQ-01, REQ-05–06) |

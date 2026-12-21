@@ -83,7 +83,7 @@ stage_compose() {
     IOT_STACK_IMAGE_TAG="$image_tag" \
         IOT_STACK_DB_PASSWORD="$(openssl rand -hex 24)" \
         IOT_STACK_MQTT_HEALTH_PASSWORD="$(openssl rand -hex 24)" \
-        docker compose --profile test "$@"
+        docker compose -f compose.yaml --profile test "$@"
 }
 
 stage_compose build backend simulator frontend alarm-receiver

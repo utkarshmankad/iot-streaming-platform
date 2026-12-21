@@ -10,7 +10,7 @@ api_response="$(curl --silent --show-error --header 'Accept: application/json' -
 
 # Both gateway principals must be able to read and cache their scoped Protobuf snapshots.
 for attempt in 1 2 3 4 5 6 7 8 9; do
-  if docker compose --env-file .env.test -p iot-platform-ci --profile test exec -T gateway \
+  if docker compose -f compose.yaml --env-file .env.test -p iot-platform-ci --profile test exec -T gateway \
     sh -ec 'test -s /var/lib/iot/registry/demo-a.pb && test -s /var/lib/iot/registry/demo-b.pb'; then
     printf '%s\n' 'Gateway cached both authorized registry snapshots.'
     break
@@ -23,7 +23,7 @@ for attempt in 1 2 3 4 5 6 7 8 9; do
 done
 
 stack() {
-  IOT_STACK_IMAGE_TAG=test docker compose --env-file .env.test -p iot-platform-ci --profile test "$@"
+  IOT_STACK_IMAGE_TAG=test docker compose -f compose.yaml --env-file .env.test -p iot-platform-ci --profile test "$@"
 }
 
 generated_readings() {

@@ -124,8 +124,12 @@ def source_stack(profile, target, token):
                IOT_BACKUP_TARGET_ID=token)
     project = "iot-platform-local" if profile == "local" else "iot-platform-ci"
     credentials = ROOT / (".env.stack" if profile == "local" else ".env.test")
+    files = ["-f", "compose.yaml"]
+    if profile == "local":
+        files.extend(("-f", "compose.override.yaml"))
+    files.extend(("-f", "compose.backup.yaml"))
     return (["docker", "compose", "--env-file", str(credentials), "-p", project, "--profile",
-             profile, "-f", "compose.yaml", "-f", "compose.backup.yaml"], env, credentials)
+             profile, *files], env, credentials)
 
 
 def psql(stack, env, query, timeout=120):
@@ -277,15 +281,24 @@ def restore_stack(profile, project, folder, archive, port, *, hold=True, backend
                IOT_CONTROL_RESTORE_HOLD=str(hold).lower(), IOT_HTTP_PORT=str(port))
     command = ["docker", "compose", "--env-file", str(folder / "stack.env"), "-p", project, "--profile",
                profile, "-f", "compose.yaml"]
-    if gateway == "rust":
-        command.extend(["-f", "compose.rust-gateway.yaml"])
-    elif gateway != "java":
-        raise RecoveryError("Unrecognized restore gateway.")
-    command.extend(["-f", "compose.recovery.yaml"])
-    if backend == "rust":
-        command.extend(["-f", "compose.rust-backend.yaml"])
-    elif backend != "java":
-        raise RecoveryError("Unrecognized restore backend.")
+    if gateway not in ("java", "rust") or backend not in ("java", "rust"):
+        raise RecoveryError("Unrecognized restore runtime.")
+    if profile == "local":
+        env.setdefault("IOT_RUST_BACKEND_TAG", profile)
+        env.setdefault("IOT_RUST_GATEWAY_TAG", profile)
+        # An explicit mixed-runtime restore uses the local Docker engine's architecture.
+        if gateway == "rust" and backend == "java" and "IOT_RUST_GATEWAY_PLATFORM" not in env:
+            architecture = output(["docker", "info", "--format", "{{.Architecture}}"])
+            env["IOT_RUST_GATEWAY_PLATFORM"] = {"aarch64": "linux/arm64", "arm64": "linux/arm64",
+                                               "x86_64": "linux/amd64", "amd64": "linux/amd64"}[architecture]
+    if profile == "local" and backend == gateway == "rust":
+        command.extend(["-f", "compose.override.yaml", "-f", "compose.recovery.yaml"])
+    else:
+        if gateway == "rust":
+            command.extend(["-f", "compose.rust-gateway.yaml"])
+        command.extend(["-f", "compose.recovery.yaml"])
+        if backend == "rust":
+            command.extend(["-f", "compose.rust-backend.yaml"])
     return command, env
 
 
@@ -386,15 +399,20 @@ def reconcile(stack, env, folder):
     return generation
 
 
-def reconcile_field():
+def reconcile_field(profile="private-link"):
     """Read the surviving simulated field state while cloud command ingress is held."""
-    state = Path(os.environ.get("IOT_PRIVATE_LINK_STATE", ROOT / "run-artifacts/private-link"))
+    rust = profile == "rust-private-link"
+    state_env = "IOT_RUST_PRIVATE_LINK_STATE" if rust else "IOT_PRIVATE_LINK_STATE"
+    state = Path(os.environ.get(state_env, ROOT / "run-artifacts" / profile))
     if not state.is_absolute():
         raise RecoveryError("Use an absolute path for IOT_PRIVATE_LINK_STATE.")
     env = dict(os.environ, IOT_PRIVATE_LINK_STATE=str(state), IOT_EDGE_STORAGE=str(state / "storage"),
-               IOT_STACK_IMAGE_TAG=os.environ.get("IOT_PRIVATE_LINK_IMAGE_TAG", "test"))
-    stack = ["docker", "compose", "--env-file", ".env.private-link", "-p", "iot-platform-private-link",
+               IOT_STACK_IMAGE_TAG="rust-private-link" if rust else os.environ.get("IOT_PRIVATE_LINK_IMAGE_TAG", "test"))
+    stack = ["docker", "compose", "--env-file", f".env.{profile}", "-p", f"iot-platform-{profile}",
              "--profile", "test", "-f", "compose.yaml", "-f", "compose.private-link.yaml"]
+    if rust:
+        env.setdefault("IOT_RUST_GATEWAY_TAG", profile)
+        stack.extend(("-f", "compose.override.yaml", "-f", "compose.rust-gateway.yaml"))
     backend_id = container(stack, env, "backend")
     config = json.loads(output(["docker", "inspect", "--format", "{{json .Config.Env}}", backend_id]))
     if "IOT_CONTROL_RESTORE_HOLD=true" not in config:
@@ -480,7 +498,9 @@ def write_report(report_path, report):
     atomic(report_path, json.dumps(report, indent=2, sort_keys=True) + "\n")
 
 
-def restore(profile, backup_id, name, target_time, port, backend="java", gateway="java"):
+def restore(profile, backup_id, name, target_time, port, backend=None, gateway=None):
+    default_runtime = "rust" if profile == "local" else "java"
+    backend, gateway = backend or default_runtime, gateway or default_runtime
     target, _ = backup_target(profile)
     folder, manifest, archive = verify(target, backup_id)
     if manifest["source_profile"] != profile:
@@ -629,7 +649,7 @@ def watch(profile):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", choices=("local", "test", "private-link"))
+    parser.add_argument("profile", choices=("local", "test", "private-link", "rust-private-link"))
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("configure").add_argument("target", type=Path)
     actions.add_parser("take")
@@ -640,8 +660,8 @@ def main():
     recover.add_argument("name")
     recover.add_argument("--target-time")
     recover.add_argument("--port", type=int, default=18082)
-    recover.add_argument("--backend", choices=("java", "rust"), default="java")
-    recover.add_argument("--gateway", choices=("java", "rust"), default="java")
+    recover.add_argument("--backend", choices=("java", "rust"), help="Defaults to Rust for local and Java for test.")
+    recover.add_argument("--gateway", choices=("java", "rust"), help="Defaults to Rust for local and Java for test.")
     replay = actions.add_parser("resume")
     replay.add_argument("name")
     replay.add_argument("--drain-seconds", type=int, default=120)
@@ -650,10 +670,10 @@ def main():
     rpo.add_argument("--incident-at", required=True)
     actions.add_parser("reconcile-field")
     args = parser.parse_args()
-    if args.profile == "private-link":
+    if args.profile in ("private-link", "rust-private-link"):
         if args.action != "reconcile-field":
             parser.error("Use reconcile-field for the private-link simulator.")
-        reconcile_field()
+        reconcile_field(args.profile)
     elif args.action == "reconcile-field":
         parser.error("Select the private-link profile for reconcile-field.")
     elif args.action == "configure":

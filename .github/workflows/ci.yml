@@ -317,7 +317,7 @@ jobs:
           mkdir -p build/ci
           if [[ -f .env.test ]]; then
             log_status=0
-            docker compose --env-file .env.test -p iot-platform-ci --profile test logs --no-color > build/ci/compose.log || log_status=$?
+            docker compose -f compose.yaml --env-file .env.test -p iot-platform-ci --profile test logs --no-color > build/ci/compose.log || log_status=$?
             ./scripts/stack.sh test reset
             exit "$log_status"
           fi
@@ -386,7 +386,7 @@ jobs:
           mkdir -p build/ci
           if [[ -f .env.test ]]; then
             log_status=0
-            docker compose --env-file .env.test -p iot-platform-ci --profile test logs --no-color > build/ci/compose.log || log_status=$?
+            docker compose -f compose.yaml --env-file .env.test -p iot-platform-ci --profile test logs --no-color > build/ci/compose.log || log_status=$?
             ./scripts/stack.sh test reset
             exit "$log_status"
           fi
@@ -533,6 +533,9 @@ jobs:
         run: docker compose -f compose.rust.yaml build
       - name: Verify controls, tenant isolation and four trend resolutions
         run: python3 scripts/ci/migration-matrix.py
+      - name: Verify the default Rust deployment and local Java rollback
+        timeout-minutes: 6
+        run: bash scripts/ci/rust-default.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

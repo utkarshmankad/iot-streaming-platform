@@ -12,12 +12,26 @@ Open the dashboard at `http://127.0.0.1:8080`. Change the published loopback por
 
 | Mode | Purpose | Default ports and local credentials |
 |---|---|---|
-| `local` | Standard demo and local deployment | Dashboard `8080`, `.env.stack` |
-| `test` and `pilot` | Disposable validation and fault fixtures | Dashboard `18080`, `.env.test`. Both use Compose project `iot-platform-ci`. |
-| `private-link` | Simulated field, WAN and cloud boundaries | Dashboard `18085`, `.env.private-link`. See the [private-link runbook](private-link.md). |
+| `local` | Standard Rust backend and gateway deployment | Dashboard `8080`, `.env.stack` |
+| `local-java` | Java rollback using the same local project and volumes | Dashboard `8080`, `.env.stack` |
+| `test` and `pilot` | Disposable Java baseline and fault fixtures | Dashboard `18080`, `.env.test`. Both use Compose project `iot-platform-ci`. |
+| `rust-private-link` | Rust field/cloud simulation with an ARM64 gateway and separate spool mount | Dashboard `18086`, `.env.rust-private-link`. See the [private-link runbook](private-link.md). |
+| `private-link` | Java compatibility fixture for the field/cloud simulation | Dashboard `18085`, `.env.private-link` |
 | Development dependencies | Run Java or Vite on the host | TimescaleDB `15432`, MQTT `11883`, `.env`. See [local development](local-development.md). |
 
-The three Java images share a Docker build stage. It downloads and verifies the pinned Gradle distribution before copying application source. Builds on the same Docker builder reuse that layer when Java source changes. All three images reuse the shared compilation while build inputs match. A new builder or a change to the wrapper inputs or base image can require a fresh download. The stack script builds one service at a time when using the classic Docker builder so the next service can reuse the shared layers. If you invoke Compose directly with the classic builder, use `docker compose --parallel 1 build` with the same environment and profile options. [Docker build caching](https://docs.docker.com/build/cache/optimize/)
+The Rust backend and gateway share a pinned Cargo build stage and separate runtime images. The Java simulator and Flyway registry provisioner share a Gradle build stage with the Java rollback images. It downloads and verifies the pinned Gradle distribution before copying application source. Builds on the same Docker builder reuse that layer when Java source changes. The Java images reuse the shared compilation while build inputs match. A new builder or a change to the wrapper inputs or base image can require a fresh download. The stack script builds one service at a time when using the classic Docker builder so the next service can reuse the shared layers. If you invoke Compose directly with the classic builder, use `docker compose --parallel 1 build` with the same environment and profile options. [Docker build caching](https://docs.docker.com/build/cache/optimize/)
+
+## Switch or roll back the local runtimes
+
+`compose.yaml` defines the Java compatibility baseline. Docker Compose automatically applies `compose.override.yaml` for a normal invocation without explicit files, and the stack script explicitly selects it for `local`. Keep the existing `.env.stack` and Compose volumes when switching runtimes. Take a verified backup before a rollout.
+
+```sh
+./scripts/stack.sh local up
+./scripts/stack.sh local-java up
+./scripts/stack.sh local up
+```
+
+These commands recreate the selected backend and gateway as needed with the same local project, database and spool. Use `up-built` or `offline-up` when the selected runtime images are already cached. The default gateway has a four-CPU limit.
 
 ## Registry provisioning
 
@@ -65,7 +79,7 @@ python3 scripts/observe.py local watch first-soak
 
 The export includes `iot_ingest_gateway_to_commit_p95_seconds`, an interpolated p95 estimate per five-minute window. Use the series to compare active soak periods. The estimate is absent when there are fewer than 20 commits, only the older three-second histogram is available, or more than 5% of commits took longer than three seconds. Use the three-second bucket and the total count to check the SLO directly. [Prometheus histogram quantiles](https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile)
 
-Read live service logs with `docker compose --env-file .env.stack --profile local logs --since 15m <service>`. Java runtime and Nginx access logs use JSON. Container logs rotate at five 20 MB files per service. Keep diagnostic exports outside Git. Keep the independent alarm volume when recreating containers. Confirmed sensor state and operator command audit remain in the tenant-scoped registry.
+Read live service logs with `docker compose --env-file .env.stack --profile local logs --since 15m <service>`. Java support and rollback services and Nginx access logs use JSON. Rust services log through container stdout and stderr. Container logs rotate at five 20 MB files per service. Keep diagnostic exports outside Git. Keep the independent alarm volume when recreating containers. Confirmed sensor state and operator command audit remain in the tenant-scoped registry.
 
 Prometheus keeps 30 days of metrics subject to the 8 GB size cap. Set `IOT_STACK_METRICS_RETENTION_SIZE` in `.env.stack` after measuring the pilot workload, and record any early eviction in the soak report.
 
@@ -84,7 +98,7 @@ A backup job can publish its most recent verified UTC epoch with `python3 script
 
 The edge gateway stores original readings in `gateway.sqlite` on its named volume. Set `IOT_STACK_GATEWAY_MAX_BYTES_PER_TENANT` to change the pending payload budget from five decimal GB per tenant. Reserve additional disk space for SQLite tables, indexes and WAL. The gateway exposes per-tenant queue bytes, capacity, oldest age and admission outcomes through its internal Prometheus endpoint.
 
-The gateway uploads a tenant’s queue at 250 readings or when an eligible reading has waited a second. It preserves unconfirmed rows across backend outages and restarts, and it can resume with a verified cached registry while the backend is unreachable. The Java backend validates each entry and commits valid readings and their unique receipt identities in TimescaleDB. The gateway keeps a batch entry until it receives a matching terminal outcome.
+The gateway uploads a tenant’s queue at 250 readings or when an eligible reading has waited a second. It preserves unconfirmed rows across backend outages and restarts, and it can resume with a verified cached registry while the backend is unreachable. The Rust backend validates each entry and commits valid readings and their unique receipt identities in TimescaleDB. The gateway keeps a batch entry until it receives a matching terminal outcome.
 
 ## Read browser data
 
@@ -100,7 +114,7 @@ Flyway registers two TimescaleDB jobs that run once per minute. The regular job 
 
 ## Check services and restart offline
 
-Compose waits for service health before reporting startup complete. Logs rotate at 20 MB with up to five files per container. Java readiness probes and metrics stay on the Docker networks. Nginx serves the dashboard and forwards `/api/` to the Java backend. The backend serves health, metrics, the authenticated internal registry endpoint and the same-origin browser read API.
+Compose waits for service health before reporting startup complete. Logs rotate at 20 MB with up to five files per container. Backend and gateway readiness probes and metrics stay on the Docker networks. Nginx serves the dashboard and forwards `/api/` to the Rust backend. The backend serves health, metrics, the authenticated internal registry endpoint and the same-origin browser read API.
 
 ```sh
 docker compose --env-file .env.stack --profile local logs --tail 100
@@ -127,7 +141,7 @@ curl --fail http://127.0.0.1:18080/healthz
 ./scripts/stack.sh test reset
 ```
 
-The final command removes the test project's disposable volumes. For test logs, use `docker compose --env-file .env.test --project-name iot-platform-ci --profile test logs --tail 100`.
+The final command removes the test project's disposable volumes. For test logs, use `docker compose -f compose.yaml --env-file .env.test --project-name iot-platform-ci --profile test logs --tail 100`.
 
 ## Run the short telemetry fault suite
 

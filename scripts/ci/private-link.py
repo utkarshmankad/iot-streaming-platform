@@ -84,6 +84,34 @@ def confirm(keys):
     return keys <= receipt_keys()
 
 
+def reconcile_backlog(saved, prior_receipts):
+    """Check exact queued identities, including successful idempotent retries."""
+    receipts = receipt_keys()
+    readings = {tuple(fields[:3]): int(fields[3]) for fields in (
+        line.split("|") for line in database("""
+            SELECT tenant_id,sensor_id,event_id,count(*)
+            FROM telemetry.readings GROUP BY tenant_id,sensor_id,event_id
+        """).splitlines()
+    )}
+    missing_receipts = saved - receipts
+    missing_readings = saved - readings.keys()
+    duplicate_rows = sum(count - 1 for count in readings.values() if count > 1)
+    replayed_before = Counter(key[0] for key in saved & prior_receipts)
+    newly_committed = Counter(key[0] for key in saved - prior_receipts if key in receipts)
+    result = {
+        "already_committed": dict.fromkeys(TENANTS, 0) | dict(replayed_before),
+        "new_receipts": dict.fromkeys(TENANTS, 0) | dict(newly_committed),
+        "missing_receipts": len(missing_receipts),
+        "missing_readings": len(missing_readings),
+        "duplicate_rows": duplicate_rows,
+    }
+    require(not missing_receipts and not missing_readings and duplicate_rows == 0,
+            f"Replay identity reconciliation failed: {result}; "
+            f"missing receipt examples={sorted(missing_receipts)[:5]}; "
+            f"missing reading examples={sorted(missing_readings)[:5]}")
+    return result
+
+
 def registry_http_status():
     result = compose("exec", "-T", "gateway", "wget", "-S", "-T", "5", "-O", "/dev/null",
                      "http://edge-listener:8081/internal/v1/registry", check=False)
@@ -159,24 +187,23 @@ def run_response_loss_handoffs():
         require({tenant for tenant, _, _ in witnessed} == set(TENANTS),
                 "The lost responses did not produce a durable commit in both tenants")
         require(witnessed <= spool_keys(), "A lost response caused the source to discard a queued event")
+        # The old benchmark count assertion would require new rows for IDs already committed.
+        prior_replay = receipt_keys()
+        require(witnessed <= prior_replay, "The response-loss fixture did not preserve durable receipts")
         boot_gateway(not source_is_rust)
         compose("exec", "-T", "upload-fault", "sh", "-ec",
                 "rm /tmp/iot-upload-fault/armed /tmp/iot-upload-fault/lost-*")
         eventually("the replacement gateway to settle the existing queue", lambda:
                    queued() == dict.fromkeys(TENANTS, 0), timeout=90)
-        require(confirm(saved), "The shared spool handoff lost at least one sampled event")
-        duplicates = database("""
-            SELECT count(*) FROM (
-                SELECT tenant_id,sensor_id,event_id FROM telemetry.readings
-                GROUP BY tenant_id,sensor_id,event_id HAVING count(*) > 1
-            ) AS duplicate_rows
-        """)
-        require(duplicates == "0", "A replay created duplicate readings")
+        reconciliation = reconcile_backlog(saved, prior_replay)
+        require(sum(reconciliation["already_committed"].values()) >= len(witnessed),
+                "The reconciliation failed to count successful response-loss retries")
         evidence.append({
             "source": "rust" if source_is_rust else "java",
             "target": "java" if source_is_rust else "rust",
             "reconciled": len(saved), "committed_with_response_lost": len(witnessed),
-            "tenants": len(TENANTS), "duplicate_rows": int(duplicates),
+            "tenants": len(TENANTS), "duplicate_rows": reconciliation["duplicate_rows"],
+            "reconciliation": reconciliation,
         })
         compose("start", "simulator")
     return evidence

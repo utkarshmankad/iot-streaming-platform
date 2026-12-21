@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Measure each Rust replacement independently under the same durable test workload."""
 
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 import json
 import math
@@ -16,6 +17,7 @@ from urllib.parse import urlencode
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.append(str(SCRIPTS.parent))
 from calibrate import wait_until
+from recovery import image, snapshot_queue
 
 link = run_path(str(SCRIPTS / "private-link.py"))
 browser = run_path(str(SCRIPTS / "rust-browser.py"))
@@ -116,23 +118,44 @@ def steady_measurement(port):
             "trend_requests": len(trends)}
 
 
+def spool_snapshot():
+    receiver = image(link["container"]("alarm-receiver"))
+    with TemporaryDirectory(prefix="benchmark-spool-") as directory:
+        snapshot = Path(directory) / "gateway.sqlite"
+        snapshot_queue(link["COMPOSE"], link["ENV"], receiver, "gateway", snapshot)
+        with link["open_snapshot"](snapshot) as db:
+            keys = set(db.execute("SELECT tenant,sensor,event FROM spool"))
+            rejected = dict(db.execute("SELECT tenant,rejected FROM spool_totals"))
+    return keys, rejected
+
+
 def drain_measurement():
     compose("stop", "cloud-uplink")
     wait_until(time.monotonic() + OUTAGE_SECONDS)
     # Freeze production for a reproducible drain measurement at the same load in each case.
     compose("stop", "simulator")
-    backlog = queued()
+    saved, rejected_before = spool_snapshot()
+    backlog = dict(Counter(key[0] for key in saved))
     require(set(backlog) == set(tenants) and all(backlog.values()), "A tenant had no measured backlog")
-    baseline = commits()
+    prior_receipts = link["receipt_keys"]()
     start = time.monotonic()
     compose("start", "cloud-uplink")
-    eventually("both tenant queues to drain", lambda: queued() == dict.fromkeys(tenants, 0), timeout=120)
+    # Metrics can lag the SQLite queue. End the measurement only after confirming an empty spool.
+    def drained():
+        if queued() != dict.fromkeys(tenants, 0):
+            return None
+        remaining, rejected = spool_snapshot()
+        return (rejected,) if not remaining else None
+
+    rejected_after, = eventually("the durable gateway spool to drain", drained, timeout=120)
     elapsed = time.monotonic() - start
-    after = commits()
-    require(all(after[tenant] - baseline[tenant] >= backlog[tenant] for tenant in tenants),
-            "Draining the measured backlog lost readings")
+    reconciliation = link["reconcile_backlog"](saved, prior_receipts)
+    reconciliation["rejected"] = {tenant: rejected_after.get(tenant, 0) - rejected_before.get(tenant, 0)
+                                  for tenant in tenants}
+    require(all(count == 0 for count in reconciliation["rejected"].values()),
+            f"Replay rejected readings: {reconciliation}")
     return {"outage_seconds": OUTAGE_SECONDS, "queued_readings": backlog, "drain_seconds": elapsed,
-            "readings_per_second": sum(backlog.values()) / elapsed}
+            "readings_per_second": sum(backlog.values()) / elapsed, "reconciliation": reconciliation}
 
 
 def image_footprint():

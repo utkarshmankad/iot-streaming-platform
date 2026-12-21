@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 gateway_commit_counts() {
-  IOT_STACK_IMAGE_TAG=test docker compose --env-file .env.test -p iot-platform-ci --profile test \
+  IOT_STACK_IMAGE_TAG=test docker compose -f compose.yaml --env-file .env.test -p iot-platform-ci --profile test \
     exec -T backend wget -qO- http://127.0.0.1:8080/actuator/prometheus |
     awk '
       /^iot_ingest_gateway_to_commit_seconds_bucket\{le="3(\.0+)?",?\}/ { within = $2; found++ }

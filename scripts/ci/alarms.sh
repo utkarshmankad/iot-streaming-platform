@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 stack() {
-  IOT_STACK_IMAGE_TAG=test docker compose --env-file .env.test -p iot-platform-ci --profile test "$@"
+  IOT_STACK_IMAGE_TAG=test docker compose -f compose.yaml --env-file .env.test -p iot-platform-ci --profile test "$@"
 }
 
 docker run --rm -v "$PWD/observability:/rules:ro" -w /rules --entrypoint /bin/promtool   prom/prometheus:v3.16.0 test rules alerts.test.yml

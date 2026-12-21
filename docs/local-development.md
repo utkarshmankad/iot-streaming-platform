@@ -24,7 +24,7 @@ npm --prefix frontend run typecheck
 ./gradlew integrationTest
 ```
 
-The Java build writes executable Spring Boot JARs under each module’s `build/libs/`. The frontend build writes to `frontend/dist/`. JUnit covers the Java modules and Vitest covers the frontend. The integration suite uses Docker for the MQTT and TimescaleDB fixtures, and checks persistence, tenancy, replay and browser APIs. Run `./gradlew spotlessApply` to apply Java formatting.
+For work on the standard Rust backend and gateway, use `cargo test --locked --manifest-path rust/Cargo.toml` and `./scripts/stack.sh local up` from the repository root. The Java build writes executable Spring Boot JARs under each module’s `build/libs/`. The frontend build writes to `frontend/dist/`. JUnit covers the Java modules and Vitest covers the frontend. The integration suite uses Docker for the MQTT and TimescaleDB fixtures, and checks persistence, tenancy, replay and browser APIs. Run `./gradlew spotlessApply` to apply Java formatting.
 
 ## Run the development dependencies
 

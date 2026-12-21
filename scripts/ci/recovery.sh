@@ -36,11 +36,11 @@ if [[ "$restore_gateway" == rust ]]; then
 fi
 
 source_db() {
-  docker compose --env-file .env.test --profile test -p iot-platform-ci exec -T timescaledb \
+  docker compose -f compose.yaml --env-file .env.test --profile test -p iot-platform-ci exec -T timescaledb \
     psql -XqAt -U iot -d iot -v ON_ERROR_STOP=1 -c "$1"
 }
 archive_move() {
-  docker compose --env-file .env.test --profile test -p iot-platform-ci exec -T --user 0:0 timescaledb \
+  docker compose -f compose.yaml --env-file .env.test --profile test -p iot-platform-ci exec -T --user 0:0 timescaledb \
     mv "/archive/$system_id/$1" "/archive/$system_id/$2"
 }
 restore_stack() {
@@ -106,7 +106,7 @@ wait_for "SELECT count(DISTINCT tenant_id) FROM telemetry.readings $source_filte
 source_db "CREATE TABLE public.recovery_fixture (sample text PRIMARY KEY);
   INSERT INTO public.recovery_fixture VALUES ('base')"
 # Cache the registry through ordinary ingest before creating the delivery partition.
-docker compose --env-file .env.test --profile test -p iot-platform-ci stop backend
+docker compose -f compose.yaml --env-file .env.test --profile test -p iot-platform-ci stop backend
 source_db "INSERT INTO registry.commands (tenant_id,command_id,sensor_id,device_id,gateway_id,operator_id,
       idempotency_key,version,requested_enabled,created_at,expires_at)
   SELECT s.tenant_id,'00000000-0000-4000-8000-000000000044',s.sensor_id,d.device_id,
@@ -116,7 +116,7 @@ source_db "INSERT INTO registry.commands (tenant_id,command_id,sensor_id,device_
   ORDER BY s.tenant_id,s.sensor_id LIMIT 1"
 both_queues_populated=false
 for attempt in {1..20}; do
-  if docker compose --env-file .env.test --profile test -p iot-platform-ci exec -T gateway \
+  if docker compose -f compose.yaml --env-file .env.test --profile test -p iot-platform-ci exec -T gateway \
       wget -qO- http://127.0.0.1:8080/actuator/prometheus |
       awk '/^iot_gateway_spool_events\{tenant="/ && $NF > 0 { n++ } END { exit n != 2 }'; then
     both_queues_populated=true

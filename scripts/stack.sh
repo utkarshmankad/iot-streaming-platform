@@ -2,11 +2,11 @@
 set -eu
 
 usage() {
-    printf '%s\n' 'Usage: scripts/stack.sh {local|test|pilot|private-link|rust-private-link} {up|build|up-built|offline-up|status|down|reset}' >&2
+    printf '%s\n' 'Usage: scripts/stack.sh {local|local-java|test|pilot|private-link|rust-private-link} {up|build|up-built|offline-up|status|down|reset}' >&2
 }
 
 case "${1:-}" in
-    local)
+    local|local-java)
         project=iot-platform-local
         credentials=.env.stack
         default_port=8080
@@ -34,7 +34,8 @@ esac
 profile=$1
 deployment=$profile
 case "$deployment" in
-    pilot|private-link|rust-private-link) profile=test ;;
+    local-java) profile='local' ;;
+    pilot|private-link|rust-private-link) profile='test' ;;
 esac
 action=${2:-}
 
@@ -101,14 +102,15 @@ if [ "$action" = up ] || [ "$action" = build ]; then
     fi
 fi
 
-export IOT_HTTP_PORT=${IOT_HTTP_PORT:-$default_port}
-export IOT_STACK_IMAGE_TAG=$profile
+export IOT_HTTP_PORT="${IOT_HTTP_PORT:-$default_port}"
+export IOT_STACK_IMAGE_TAG="$profile"
 backup_config=.env.backup-$profile
 if [ "$deployment" = private-link ] || [ "$deployment" = rust-private-link ]; then
     if [ "$deployment" = rust-private-link ]; then
         IOT_PRIVATE_LINK_STATE=${IOT_RUST_PRIVATE_LINK_STATE:-"$PWD/run-artifacts/rust-private-link"}
         IOT_STACK_IMAGE_TAG=rust-private-link
-        set -- -f compose.rust-gateway.yaml "$@"
+        export IOT_RUST_GATEWAY_TAG="${IOT_RUST_GATEWAY_TAG:-rust-private-link}"
+        set -- -f compose.override.yaml -f compose.rust-gateway.yaml "$@"
     else
         IOT_PRIVATE_LINK_STATE=${IOT_PRIVATE_LINK_STATE:-"$PWD/run-artifacts/private-link"}
         IOT_STACK_IMAGE_TAG=${IOT_PRIVATE_LINK_IMAGE_TAG:-test}
@@ -129,5 +131,6 @@ elif [ -f "$backup_config" ]; then
     export IOT_BACKUP_DIR IOT_BACKUP_TARGET_ID
     set -- -f compose.backup.yaml "$@"
 fi
+if [ "$deployment" = local ]; then set -- -f compose.override.yaml "$@"; fi
 if [ "$deployment" = pilot ]; then set -- -f compose.pilot-fault.yaml "$@"; fi
 exec docker compose --env-file "$credentials" --project-name "$project" --profile "$profile" -f compose.yaml "$@"

@@ -1,0 +1,19 @@
+# Default deployment runtimes. Explicit -f compose.yaml selects the Java baseline.
+services:
+  backend:
+    image: iot-platform-rust-backend:${IOT_STACK_IMAGE_TAG:-local}
+    build: !override
+      context: .
+      target: rust-backend
+  gateway:
+    image: iot-platform-rust-gateway:${IOT_STACK_IMAGE_TAG:-local}
+    build: !override
+      context: .
+      target: rust-gateway
+  registry-provision:
+    # Flyway still runs in the Java provisioner before the Rust backend starts.
+    build:
+      context: .
+      target: java-runtime
+      args:
+        SERVICE: backend

@@ -83,7 +83,7 @@ stage_compose() {
     IOT_STACK_IMAGE_TAG="$image_tag" \
         IOT_STACK_DB_PASSWORD="$(openssl rand -hex 24)" \
         IOT_STACK_MQTT_HEALTH_PASSWORD="$(openssl rand -hex 24)" \
-        docker compose --profile test "$@"
+        docker compose -f compose.yaml --profile test "$@"
 }
 
 stage_compose build backend simulator frontend alarm-receiver
@@ -169,6 +169,16 @@ pmset -g log |
 | Gateway queue is almost empty while simulator receipts are still pending | The runner entered its final drain threshold at 23:24 IST with only 266 gateway rows and about 155,000 pending simulator readings. Gateway delivery counters can exceed the distinct backend total because an event can be admitted again after an application receipt is lost and the first copy has left the spool. | Keep generation paused and the simulator, broker, and gateway running. Check both tenants' simulator and gateway queues reach zero. Use the stopped simulator journal and the backend readings and receipt ledger for exact reconciliation. |
 
 **Result.** Both queues reached zero at 23:45 IST. Replay and final drain took 5 h 18 min of wall time, including 2 h 41 min of sleep recorded in the power log. Both delivery alarms resolved, and the replayed 15-minute trend buckets matched raw TimescaleDB counts, minima, maxima, and means. The simulator journal, TimescaleDB readings, and receipt ledger matched all 13,687,850 generated readings. Tenant A had 6,844,101 and tenant B had 6,843,749. Reconciliation found zero unexplained losses and zero duplicate rows, with zero simulator drops or rejections. The owner accepted this run as the M5.4.2 outage simulation on 11 December 2026. New generation was paused during accelerated replay. The run measured a day’s backlog volume in 2 h 46 min of active buffering.
+
+### CI benchmark · Replay count assertion
+
+**Situation.** The Java/Java runtime benchmark on 11 December 2026 returned HTTP 504 during the simulated partition and failed the aggregate backlog assertion after recovery. The old test required the database row count to increase by at least the sampled queue depth. An event can already have committed when its acknowledgment is lost. Its next delivery is an idempotent retry, which empties the queue without creating another row. Gateway metrics also use cached snapshots that can lag durable SQLite. The original failure artifact lacks event identities, so the precise explanation of that historical failure remains unconfirmed. [Failing CI run](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/48827136060).
+
+**Task.** Verify exact replay integrity with previously committed events and distinguish missing readings, missing receipts, duplicate rows and new gateway rejections.
+
+**Action.** The benchmark now captures all queued tenant, sensor and event identities through the SQLite Online Backup API while the link is cut and the simulator is stopped. It verifies the empty durable spool after replay, compares the captured keys with both TimescaleDB readings and receipts, and counts already-committed identities separately from new receipts. Drain timing includes confirmation of the empty SQLite spool. The lost-upload-response fixture uses the same checker after a deliberately withheld acknowledgment and a Java/Rust gateway switch.
+
+**Result.** The corrected main-branch CI reconciled 3,672 Java/Java, 3,623 Rust-backend and 3,661 Rust-gateway queued readings, with zero missing receipts, missing readings, duplicate committed rows or new gateway rejections. The dropped-response fixture reconciled all 30 already-committed identities in each direction of the Java/Rust handoff, with zero missing IDs and duplicate rows. [Replay fix PR #130](https://github.com/utkarshmankad/iot-streaming-platform/pull/130) · [Passing main CI and artifacts](https://github.com/utkarshmankad/iot-streaming-platform/actions/runs/50739171142).
 
 ## Reconcile a drained pilot
 

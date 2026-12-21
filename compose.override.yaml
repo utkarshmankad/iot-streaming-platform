@@ -10,7 +10,6 @@ services:
     build: !override
       context: .
       target: rust-gateway
-    cpus: 4.0
   registry-provision:
     # Flyway still runs in the Java provisioner before the Rust backend starts.
     build:

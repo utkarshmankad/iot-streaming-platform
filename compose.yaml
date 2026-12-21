@@ -66,6 +66,7 @@ services:
 
   gateway:
     <<: *java
+    cpus: 4.0
     image: iot-platform-gateway:${IOT_STACK_IMAGE_TAG:-local}
     build:
       context: .

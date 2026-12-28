@@ -33,7 +33,7 @@ COPY rust/ rust/
 WORKDIR /workspace/rust
 RUN cargo build --locked --release --workspace
 
-FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS rust-runtime
+FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS rust-runtime
 RUN apk add --no-cache 'busybox>=1.37.0-r35' 'busybox-binsh>=1.37.0-r35' 'ssl_client>=1.37.0-r35' \
     'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0' \
     && mkdir -p /var/lib/iot && chown 10001:10001 /var/lib/iot

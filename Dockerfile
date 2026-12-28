@@ -24,7 +24,7 @@ USER 10001:10001
 EXPOSE 8080
 ENTRYPOINT ["java", "-jar", "/app/application.jar"]
 
-FROM rust:1.100.1-alpine3.24@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915 AS rust-build
+FROM rust:1.100.1-alpine3.24@sha256:8dff9d92dbf2ec89a5f1dca2cc9f1e8fff245268023e8697a1c219c5c175f31d AS rust-build
 WORKDIR /workspace
 RUN apk add --no-cache 'protoc>=31.1'
 COPY contracts/proto/ contracts/proto/
